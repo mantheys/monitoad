@@ -9,8 +9,8 @@ Point it at a server over SSH. It finds the services running there and shows the
 [history graphs](docs/history.png).*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
-Paperless-ngx and Syncthing. The numbers that need an API key are only tested against fake
-servers. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
+Paperless-ngx and Syncthing. Counts with an API key are confirmed for Immich only; the other
+two are tested against fake servers. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
 Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 ## What it does
@@ -57,7 +57,7 @@ counts and health. Put each key in its own file and name it in `api_key_file`.
 | Service | Key to use |
 |---|---|
 | Immich | An admin's key with only `server.statistics` and `server.storage` |
-| Paperless-ngx | Token of a user that can view documents and the system status |
+| Paperless-ngx 3 | Token of a separate user with only View on GlobalStatistics, SystemMonitoring and UISettings |
 | Syncthing | Its only API key, which **can also change settings** |
 
 ## Security
