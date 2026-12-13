@@ -1,0 +1,198 @@
+"""Run with: PYTHONPATH=src python3 -m unittest discover tests"""
+
+import json
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from PIL import Image
+
+from hostglass import config, probe, touch
+from hostglass.core import Monitor
+from hostglass.modules import DOWN, UP, WARN
+from hostglass.ui import pages
+
+KEY = "test-key"
+
+
+class Fake(BaseHTTPRequestHandler):
+    """One fake service per server; `routes` maps path to (needs key, headers, body)."""
+
+    def do_GET(self):
+        entry = self.server.routes.get(self.path)
+        sent = [self.headers.get(h) for h in ("x-api-key", "Authorization")]
+        if entry is None:
+            status, headers, body = 404, {}, "nope"
+        elif entry[0] and KEY not in str(sent):
+            status, headers, body = 401, {}, "{}"
+        else:
+            status, (_, headers, body) = 200, entry
+        data = (body if isinstance(body, str) else json.dumps(body)).encode()
+        self.send_response(status)
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *a):
+        pass
+
+
+IMMICH = {
+    "/api/server/ping": (False, {}, {"res": "pong"}),
+    "/api/server/version": (False, {}, {"major": 3, "minor": 1, "patch": 2}),
+    "/api/server/statistics": (True, {}, {"photos": 1200, "videos": 34, "usage": 5 * 2**30}),
+    "/api/server/storage": (True, {}, {"diskUsagePercentage": 41.5, "diskSizeRaw": 2**40}),
+}
+PAPERLESS = {
+    "/accounts/login/": (False, {}, "<title>Paperless-ngx sign in</title>"),
+    "/api/statistics/": (True, {}, {"documents_total": 321, "documents_inbox": 4}),
+    "/api/status/": (True, {}, {"pngx_version": "9.9", "tasks": {"redis_status": "OK", "celery_status": "ERROR"}}),
+}
+SYNCTHING = {
+    "/rest/noauth/health": (False, {"X-Syncthing-Version": "v1.2.3"}, {"status": "OK"}),
+    "/rest/system/status": (True, {}, {"uptime": 7200}),
+    "/rest/db/completion": (True, {}, {"needBytes": 0, "needItems": 0, "globalBytes": 2**30}),
+    "/rest/system/connections": (True, {}, {"connections": {"A": {"connected": True}, "B": {"connected": False}}}),
+    "/rest/system/error": (True, {}, {"errors": None}),
+}
+
+
+class EndToEnd(unittest.TestCase):
+    """Real shell, real curl, fake services on random ports."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.servers = {}
+        for name, routes in (("immich", IMMICH), ("paperless", PAPERLESS), ("syncthing", SYNCTHING)):
+            s = ThreadingHTTPServer(("127.0.0.1", 0), Fake)
+            s.routes = routes
+            threading.Thread(target=s.serve_forever, daemon=True).start()
+            self.servers[name] = s
+
+    def tearDown(self):
+        for s in self.servers.values():
+            s.shutdown()
+            s.server_close()
+        self.dir.cleanup()
+
+    def monitor(self, key=False, pinned=True):
+        cfg = config.Config(state_file=f"{self.dir.name}/state.json")
+        if key:
+            Path(self.dir.name, "key").write_text(KEY + "\n")
+        for n, s in self.servers.items():
+            cfg.services[n] = config.ServiceConfig(
+                url=f"http://127.0.0.1:{s.server_port}" if pinned else None,
+                api_key_file=f"{self.dir.name}/key" if key else None,
+            )
+        return Monitor(cfg)
+
+    def test_detects_on_unusual_ports(self):
+        mon = self.monitor(pinned=False)
+        for m in mon.mods:  # ignore real services on the machine running the tests
+            m.default_ports = ()
+        ports = {s.server_port: "127.0.0.1" for s in self.servers.values()}
+        mon._try([(m, p) for m in mon.mods for p in ports], ports)
+        self.assertEqual(
+            mon.found, {n: f"http://127.0.0.1:{s.server_port}" for n, s in self.servers.items()}
+        )
+
+    def test_without_keys(self):
+        snap = self.monitor().refresh()
+        self.assertEqual(snap.error, "")
+        self.assertEqual([s.reading.state for s in snap.services], [UP, UP, UP])
+        self.assertEqual(snap.services[0].reading.rows[0].value, "3.1.2")
+        self.assertGreater(snap.host.mem_total_kb, 0)
+
+    def test_with_keys(self):
+        immich, paperless, syncthing = (s.reading for s in self.monitor(key=True).refresh().services)
+        self.assertEqual(immich.summary, "1,234 items")
+        self.assertEqual((paperless.state, paperless.summary), (WARN, "worker problem"))
+        self.assertEqual((syncthing.state, syncthing.summary), (UP, "in sync"))
+        self.assertIn("1 of 2", [r.value for r in syncthing.rows])
+
+    def test_rejected_key_is_reported(self):
+        mon = self.monitor(key=True)
+        Path(self.dir.name, "key").write_text("wrong")
+        self.assertIn("rejected", [r.value for r in mon.refresh().services[0].reading.rows])
+
+    def test_stopped_service_is_down_and_remembered(self):
+        mon = self.monitor()
+        mon._remember()
+        s = self.servers.pop("immich")
+        s.shutdown()
+        s.server_close()
+        self.assertEqual(mon.refresh().services[0].reading.state, DOWN)
+        again = self.monitor(pinned=False)
+        again._remember()
+        self.assertIn("immich", again.found)
+
+
+class Parsing(unittest.TestCase):
+    def test_listeners(self):
+        got = probe.parse_listeners("0.0.0.0:22 127.0.0.1:8384 192.0.2.5:80 [::]:81 198.51.100.7%eth0:90 x;rm:9")
+        self.assertEqual(
+            got, {22: "127.0.0.1", 8384: "127.0.0.1", 80: "192.0.2.5", 81: "127.0.0.1", 90: "198.51.100.7"}
+        )
+
+    def test_body_cannot_fake_a_section(self):
+        s = probe.Script()
+        out = s.split(f"\n@@{s.token} a\nhello\n@@0000 host\nevil\n@@{s.token} end\n")
+        self.assertEqual(set(out), {"a", "end"})
+
+    def test_odd_urls_and_headers_are_refused(self):
+        s = probe.Script()
+        for url, headers in (('http://h/"\nurl', {}), ("file:///etc", {}), ("http://h", {"k": "a\nb"})):
+            with self.assertRaises(ValueError):
+                s.http("x", url, probe.Request("/", headers))
+
+    def test_df_without_type_column(self):
+        text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /mnt/my disk\n"
+        self.assertEqual(probe._parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50)])
+
+
+class Screen(unittest.TestCase):
+    def test_tap_is_reported_once_per_touch(self):
+        d = touch.TapDecoder((0, 1000), (0, 500))
+        events = [(3, 0x39, 5), (3, 0x35, 500), (3, 0x36, 250), (1, 0x14A, 1), (0, 0, 0),
+                  (3, 0x39, -1), (1, 0x14A, 0), (0, 0, 0)]  # fmt: skip
+        self.assertEqual([t for e in events if (t := d.feed(*e))], [(0.5, 0.5)])
+
+    def test_overview_targets(self):
+        from hostglass.core import Service, Snapshot
+        from hostglass.modules import ALL, Reading
+
+        snap = Snapshot(1, probe.Host(), [Service(m, None, Reading(UP)) for m in ALL])
+        page = pages.overview(800, 480, snap, 1)
+        self.assertEqual(page.image.size, (800, 480))
+        (x0, y0, x1, y1), target = page.targets[1]
+        self.assertEqual(page.hit((x0 + x1) / 2, (y0 + y1) / 2), "paperless")
+        self.assertEqual(target, "paperless")
+
+    def test_padded_stride(self):
+        data = Image.new("RGB", (10, 2), (1, 2, 3)).tobytes("raw", "BGRX", 64)
+        self.assertEqual((len(data), data[64:67]), (128, b"\x03\x02\x01"))
+
+
+class Config(unittest.TestCase):
+    def load(self, text):
+        with tempfile.NamedTemporaryFile("w", suffix=".toml") as f:
+            f.write(text)
+            f.flush()
+            return config.load(f.name)
+
+    def test_example_is_valid(self):
+        cfg = config.load(str(Path(__file__).parent.parent / "examples" / "config.toml"))
+        self.assertEqual(cfg.host, "dashboard@server.example")
+
+    def test_rejects_mistakes(self):
+        for text in ("[server]\nhots='x'", "[server]\ninterval='20'", "[server]\nhost='-oProxyCommand=x'", "[x]\na=1"):
+            with self.assertRaises(config.ConfigError):
+                self.load(text)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+dist/
+build/
+.venv/
+# never commit a real setup
+/config.toml
+*.key
+id_*

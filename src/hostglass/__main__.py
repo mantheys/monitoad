@@ -1,0 +1,127 @@
+"""Command line: `hostglass run`, `hostglass detect`, `hostglass png FILE`."""
+
+from __future__ import annotations
+
+import argparse
+import select
+import signal
+import sys
+import threading
+import time
+
+from . import __version__, config, transport
+from .core import Monitor
+from .ui import pages
+
+RESCAN_S = 900
+
+
+class App:
+    """The screen loop. Fetching runs in a thread so taps answer at once."""
+
+    def __init__(self, cfg: config.Config) -> None:
+        self.cfg = cfg
+        self.mon = Monitor(cfg)
+        self.page_id = "overview"
+        self.problem = "looking for services"
+        self.ready = False
+        self.changed = threading.Event()
+
+    def fetch_forever(self) -> None:
+        next_scan = 0.0
+        while True:
+            try:
+                if time.monotonic() >= next_scan:
+                    self.mon.detect()
+                    next_scan = time.monotonic() + RESCAN_S
+                self.mon.refresh()
+                self.ready = self.ready or not self.mon.last.error
+                self.problem = self.mon.last.error
+            except (transport.TransportError, config.ConfigError) as e:
+                self.problem = self.mon.last.error = str(e)
+            self.changed.set()
+            time.sleep(self.cfg.interval)
+
+    def draw(self, width: int, height: int) -> pages.Page:
+        snap = self.mon.last
+        if not self.ready:
+            return pages.message(width, height, "Connecting to server", self.problem)
+        for s in snap.services:
+            if s.module.id == self.page_id:
+                has_key = self.cfg.service(s.module.id).api_key_file is not None
+                return pages.detail(width, height, snap, s, has_key, time.time())
+        return pages.overview(width, height, snap, time.time())
+
+    def run(self) -> None:
+        from .display import Framebuffer
+        from .touch import Touch, find
+
+        fb = Framebuffer(self.cfg.framebuffer, self.cfg.take_console)
+        dev = find() if self.cfg.touch_device == "auto" else self.cfg.touch_device
+        touch = Touch(dev) if dev and dev != "none" else None
+        print(f"screen {fb.width}x{fb.height}, touch {dev or 'not found'}", file=sys.stderr)
+        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        threading.Thread(target=self.fetch_forever, daemon=True).start()
+        try:
+            while True:
+                self.changed.clear()
+                page = self.draw(fb.width, fb.height)
+                fb.show(page.image)
+                minute = int(time.time() // 60)
+                while not self.changed.is_set() and int(time.time() // 60) == minute:
+                    if touch is None:
+                        self.changed.wait(1)
+                        continue
+                    if not select.select([touch.fd], [], [], 0.5)[0]:
+                        continue
+                    for x, y in touch.taps():
+                        if target := page.hit(x * fb.width, y * fb.height):
+                            self.page_id = target
+                            self.changed.set()
+        finally:
+            fb.close()
+
+
+def _size(text: str) -> tuple[int, int]:
+    w, _, h = text.partition("x")
+    return int(w), int(h)
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="hostglass", description=__doc__)
+    ap.add_argument("--version", action="version", version=__version__)
+    ap.add_argument("-c", "--config", help="default: ~/.config/hostglass/config.toml")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("run", help="show the dashboard on the framebuffer")
+    sub.add_parser("detect", help="print the services found, then exit")
+    png = sub.add_parser("png", help="draw one page to a PNG file")
+    png.add_argument("file")
+    png.add_argument("--page", default="overview", help="overview or a module id")
+    png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
+    args = ap.parse_args()
+    try:
+        app = App(config.load(args.config))
+        if args.cmd == "run":
+            app.run()
+            return 0
+        found = app.mon.detect()
+        if args.cmd == "detect":
+            for mid, url in found.items():
+                print(f"{mid}\t{url}")
+            if not found:
+                print("no known service found", file=sys.stderr)
+            return 0
+        if app.mon.refresh().error:
+            raise transport.TransportError(app.mon.last.error)
+        app.ready, app.page_id = True, args.page
+        app.draw(*args.size).image.save(args.file)
+        return 0
+    except (config.ConfigError, transport.TransportError, OSError) as e:
+        print(f"hostglass: {e}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

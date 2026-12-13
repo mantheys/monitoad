@@ -1,0 +1,15 @@
+# systemd unit for the machine with the screen. Adjust the path and user.
+[Unit]
+Description=hostglass dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+# root is only needed for take_console; otherwise use a user in the video and input groups.
+ExecStart=/usr/local/bin/hostglass -c /etc/hostglass/config.toml run
+Environment=HOME=/root
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

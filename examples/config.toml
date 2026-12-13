@@ -1,0 +1,20 @@
+# Copy to ~/.config/hostglass/config.toml. Everything here is optional.
+
+[server]
+# "local", or anything ssh accepts: "user@host" or an alias from ~/.ssh/config.
+host = "dashboard@server.example"
+interval = 20             # seconds between refreshes
+# ssh_options = ["-i", "/etc/hostglass/id_ed25519"]
+# scan_other_ports = true  # look for services on unusual ports, once per start
+
+[display]
+framebuffer = "/dev/fb0"
+take_console = false      # true: stop the text console drawing over the dashboard (needs root)
+touch_device = "auto"     # "auto", "none", or /dev/input/eventN
+
+# One optional table per module: immich, paperless, syncthing.
+# [services.immich]
+# api_key_file = "/etc/hostglass/immich.key"   # unlocks photo and storage counts
+# url = "http://127.0.0.1:2283"                # skip detection; address as seen from the server
+# expect = true                                # show it as missing when it is not found
+# enabled = false                              # never look for it

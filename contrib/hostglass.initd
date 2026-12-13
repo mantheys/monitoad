@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+# OpenRC service for Alpine and friends.
+name="hostglass"
+description="hostglass dashboard"
+supervisor="supervise-daemon"
+command="/usr/bin/hostglass"
+command_args="-c /etc/hostglass/config.toml run"
+respawn_delay=5
+
+depend() {
+    need net
+}

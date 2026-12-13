@@ -1,0 +1,223 @@
+"""Draw the overview and the per-service detail page with Pillow.
+
+Laid out on a 1024x768 grid and scaled, so landscape screens of other sizes work.
+Each page returns the image and its tap targets.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from dataclasses import dataclass, field
+from functools import lru_cache
+
+from PIL import Image, ImageDraw, ImageFont
+
+from ..core import Service, Snapshot
+from ..fmt import duration, size
+from ..modules import DOWN, UP, WARN
+
+BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
+TXT, MUTE = (233, 237, 243), (140, 150, 165)
+GREEN, AMBER, RED = (80, 200, 130), (240, 190, 70), (240, 100, 100)
+STATE_COLOR = {UP: GREEN, WARN: AMBER, DOWN: RED}
+
+_FONT_DIRS = (
+    "/usr/share/fonts/truetype/dejavu",  # Debian, Ubuntu
+    "/usr/share/fonts/dejavu",  # Alpine
+    "/usr/share/fonts/ttf-dejavu",
+    "/usr/share/fonts/TTF",  # Arch
+    "/usr/share/fonts/dejavu-sans-fonts",  # Fedora
+)
+
+Box = tuple[float, float, float, float]
+
+
+@dataclass
+class Page:
+    image: Image.Image
+    targets: list[tuple[Box, str]] = field(default_factory=list)  # (box in pixels, page id)
+
+    def hit(self, x: float, y: float) -> str | None:
+        for (x0, y0, x1, y1), target in self.targets:
+            if x0 <= x < x1 and y0 <= y < y1:
+                return target
+        return None
+
+
+@lru_cache(maxsize=32)
+def _font(bold: bool, px: int):
+    name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
+    for d in _FONT_DIRS:
+        if os.path.exists(f"{d}/{name}"):
+            return ImageFont.truetype(f"{d}/{name}", px, layout_engine=ImageFont.Layout.BASIC)
+    return ImageFont.load_default(px)
+
+
+class Canvas:
+    """Drawing in design units; `w` and `h` are the screen size in those units."""
+
+    def __init__(self, width: int, height: int) -> None:
+        self.s = min(width / 1024, height / 768)
+        self.w, self.h = width / self.s, height / self.s
+        self.image = Image.new("RGB", (width, height), BG)
+        self.d = ImageDraw.Draw(self.image)
+
+    def px(self, box: Box) -> Box:
+        return tuple(round(v * self.s) for v in box)  # type: ignore[return-value]
+
+    def card(self, x, y, w, h, fill=CARD, r=16) -> None:
+        self.d.rounded_rectangle(self.px((x, y, x + w, y + h)), round(r * self.s), fill)
+
+    def text_w(self, s, px, bold=False) -> float:
+        return self.d.textlength(s, font=_font(bold, max(8, round(px * self.s)))) / self.s
+
+    def text(self, x, y, s, px, fill=TXT, bold=False, right=False, max_w=None) -> float:
+        if max_w is not None and self.text_w(s, px, bold) > max_w:
+            while s and self.text_w(s + "…", px, bold) > max_w:
+                s = s[:-1]
+            s += "…"
+        w = self.text_w(s, px, bold)
+        x0 = x - w if right else x
+        self.d.text((x0 * self.s, y * self.s), s, font=_font(bold, max(8, round(px * self.s))), fill=fill)
+        return w
+
+    def bar(self, x, y, w, frac, color, h=14) -> None:
+        self.card(x, y, w, h, LINE, h / 2)
+        self.card(x, y, max(h, w * min(1.0, max(0.0, frac))), h, color, h / 2)
+
+    def dot(self, x, y, color, d=20) -> None:
+        self.d.ellipse(self.px((x, y, x + d, y + d)), fill=color)
+
+
+def level(pct: float, warn: float = 70, bad: float = 88):
+    return GREEN if pct < warn else AMBER if pct < bad else RED
+
+
+def _header(c: Canvas, title: str, sub: str, now: float) -> None:
+    t = time.localtime(now)
+    c.text(40, 34, title, 44, bold=True, max_w=c.w - 260)
+    c.text(40, 92, sub, 18, MUTE)
+    c.text(c.w - 40, 40, time.strftime("%H:%M", t), 40, bold=True, right=True)
+    c.text(c.w - 40, 92, time.strftime("%a %d %b %Y", t), 18, MUTE, right=True)
+    c.d.line(c.px((40, 124, c.w - 40, 124)), fill=LINE, width=max(1, round(2 * c.s)))
+
+
+def _footer(c: Canvas, snap: Snapshot, hint: str) -> None:
+    if snap.error:
+        c.text(40, c.h - 36, f"no connection: {snap.error}", 18, RED, max_w=c.w - 260)
+    else:
+        c.text(40, c.h - 36, "updated " + time.strftime("%H:%M:%S", time.localtime(snap.ts)), 18, MUTE)
+    c.text(c.w - 40, c.h - 36, hint, 18, MUTE, right=True)
+
+
+def _metric(c: Canvas, x, w, label, value, unit, sub, frac, color) -> None:
+    y, h, pad = 146, 190, 22
+    c.card(x, y, w, h)
+    c.text(x + pad, y + pad, label, 20, MUTE, max_w=w - 2 * pad)
+    vw = c.text(x + pad, y + 52, value, 54, bold=True)
+    c.text(x + pad + vw + 10, y + 80, unit, 22, MUTE)
+    c.text(x + pad, y + h - 72, sub, 18, MUTE, max_w=w - pad - 4)
+    if frac is not None:
+        c.bar(x + pad, y + h - 42, w - 2 * pad, frac, color)
+
+
+def _metrics(c: Canvas, snap: Snapshot) -> None:
+    h, gap = snap.host, 20
+    w = (c.w - 80 - 3 * gap) / 4
+    x = [40 + i * (w + gap) for i in range(4)]
+    if h.load:
+        f = h.load[0] / h.nproc
+        _metric(c, x[0], w, "CPU LOAD", f"{h.load[0]:.2f}", f"/ {h.nproc}",
+                f"5m {h.load[1]:.2f}  15m {h.load[2]:.2f}", f, level(f * 100))  # fmt: skip
+    else:
+        _metric(c, x[0], w, "CPU LOAD", "--", "", "", None, MUTE)
+    total, free = h.mem_total_kb / 2**20, h.mem_available_kb / 2**20
+    f = (total - free) / total if total else 0
+    _metric(c, x[1], w, "MEMORY", f"{total - free:.1f}", f"/ {total:.0f} GB",
+            f"{free:.1f} GB free", f, level(f * 100))  # fmt: skip
+    root = next((d for d in h.disks if d.mount == "/"), None)
+    if root:
+        _metric(c, x[2], w, "DISK  /", f"{root.pct}", "%",
+                f"{size(root.used_kb * 1024)} / {size(root.size_kb * 1024)}", root.pct / 100, level(root.pct))  # fmt: skip
+    else:
+        _metric(c, x[2], w, "DISK  /", "--", "", "", None, MUTE)
+    if h.temp_c is None:
+        _metric(c, x[3], w, "CPU TEMP", "--", "", "no sensor", None, MUTE)
+    else:
+        _metric(c, x[3], w, "CPU TEMP", f"{h.temp_c}", "°C", "", h.temp_c / 90, level(h.temp_c, 65, 80))
+
+
+def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
+    c = Canvas(width, height)
+    page = Page(c.image)
+    up = snap.host.uptime_s
+    _header(c, snap.host.name, f"up {duration(up)}" if up is not None else "", now)
+    _metrics(c, snap)
+
+    top, gap = 356, 20
+    ch = c.h - top - 60
+    cw = (c.w - 80 - gap) / 2
+    c.card(40, top, cw, ch)
+    c.text(64, top + 22, "SERVICES", 20, MUTE)
+    rows = max(1, int((ch - 66) // 54))
+    shown = snap.services if len(snap.services) <= rows else snap.services[: rows - 1]
+    y = top + 62
+    for s in shown:
+        col = STATE_COLOR[s.reading.state]
+        c.dot(68, y + 9, col)
+        note = s.reading.summary or s.reading.state.upper()
+        nw = c.text(40 + cw - 24, y + 9, note, 18, col, right=True, max_w=cw * 0.45)
+        c.text(104, y + 3, s.module.name, 24, bold=True, max_w=cw - 64 - 34 - nw)
+        page.targets.append((c.px((40, y - 8, 40 + cw, y + 46)), s.module.id))
+        y += 54
+    if len(shown) < len(snap.services):
+        c.text(104, y + 6, f"and {len(snap.services) - len(shown)} more", 18, MUTE)
+    if not snap.services:
+        c.text(64, y, "none found", 20, MUTE)
+
+    x = 40 + cw + gap
+    c.card(x, top, cw, ch)
+    c.text(x + 24, top + 22, "DISKS", 20, MUTE)
+    others = [d for d in snap.host.disks if d.mount != "/"]
+    y = top + 62
+    for d in others[: max(1, int((ch - 62) // 92))]:
+        pw = c.text(x + cw - 24, y + 4, f"{d.pct}%", 18, level(d.pct), right=True)
+        c.text(x + 24, y, d.mount, 22, bold=True, max_w=cw - 64 - pw)
+        c.text(x + 24, y + 31, f"{size(d.used_kb * 1024)} / {size(d.size_kb * 1024)}", 18, MUTE)
+        c.bar(x + 24, y + 60, cw - 48, d.pct / 100, level(d.pct))
+        y += 92
+    if not others:
+        c.text(x + 24, y, "only the system disk", 20, MUTE)
+    _footer(c, snap, "tap a service for details" if snap.services else "")
+    return page
+
+
+def detail(width: int, height: int, snap: Snapshot, s: Service, has_key: bool, now: float) -> Page:
+    c = Canvas(width, height)
+    _header(c, s.module.name, snap.host.name, now)
+    c.card(40, 146, c.w - 80, c.h - 206)
+    col = STATE_COLOR[s.reading.state]
+    c.dot(68, 178, col, 24)
+    c.text(106, 172, s.reading.state.upper(), 28, col, bold=True)
+    if s.reading.summary:
+        c.text(c.w - 68, 176, s.reading.summary, 24, right=True, max_w=c.w / 2)
+    y = 232
+    limit = c.h - 60 - 56
+    for row in s.reading.rows:
+        if y > limit:
+            break
+        c.text(68, y, row.label, 22, MUTE)
+        c.text(c.w - 68, y, row.value, 22, STATE_COLOR.get(row.state, TXT), bold=True, right=True, max_w=c.w / 2)
+        y += 44
+    if not has_key and s.module.key_hint and y <= limit:
+        c.text(68, y + 8, f"Add an API key to see {s.module.key_hint}.", 18, MUTE, max_w=c.w - 136)
+    _footer(c, snap, "tap to go back")
+    return Page(c.image, [((0, 0, width, height), "overview")])
+
+
+def message(width: int, height: int, title: str, text: str) -> Page:
+    c = Canvas(width, height)
+    c.text(40, c.h / 2 - 50, title, 36, bold=True, max_w=c.w - 80)
+    c.text(40, c.h / 2 + 10, text, 20, MUTE, max_w=c.w - 80)
+    return Page(c.image)

@@ -1,0 +1,70 @@
+# hostglass
+
+A small dashboard for a Linux server, drawn straight on a screen you already have.
+Point it at a server over SSH. It finds the services running there and shows their state.
+
+![Overview page with sample data](docs/overview.png)
+
+*Sample data. [Detail page](docs/detail.png).*
+
+**Status: early.** Detection and up/down status work against one real server running Immich,
+Paperless-ngx and Syncthing. The numbers that need an API key are only tested against fake
+servers. Framebuffer output and touch have not been tested on a real device yet.
+
+## What it does
+
+- **Finds services by itself.** It lists the server's listening ports and recognises each
+  service by its answer, not by container labels or a config file. No login is needed.
+- **Installs nothing on the server.** It needs an SSH login and `curl` there.
+- **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
+  `/dev/input`. It uses Python and Pillow, and about 40 MB of memory.
+- **Is modular.** One service is one Python file of about 50 lines. See
+  [docs/MODULES.md](docs/MODULES.md).
+
+## What it does not do
+
+- It knows three services so far. If you have a browser on the display,
+  [Homepage](https://github.com/gethomepage/homepage) supports far more.
+- It keeps no history and sends no alerts. Use [Beszel](https://github.com/henrygd/beszel) for that.
+- It shows one server, on 32-bit landscape framebuffers only.
+- It finds plain HTTP services. For one that is only reachable through HTTPS, set its `url`.
+
+## Try it
+
+You need Python 3.11+, Pillow and the DejaVu fonts. From a checkout:
+
+```sh
+export PYTHONPATH=src
+python3 -m hostglass detect         # what is running on this machine?
+python3 -m hostglass png out.png    # draw the dashboard to a file
+sudo -E python3 -m hostglass run    # show it on the framebuffer
+```
+
+For a remote server, copy [examples/config.toml](examples/config.toml) to
+`~/.config/hostglass/config.toml` and set `host`. SSH must already work without a
+prompt, and the host key must already be known: connect once by hand first.
+
+Service files for systemd and OpenRC are in [contrib/](contrib/).
+
+## API keys
+
+Without keys you see up or down, and the version where the service tells. A key adds
+counts and health. Put each key in its own file and name it in `api_key_file`.
+
+| Service | Key to use |
+|---|---|
+| Immich | An admin's key with only `server.statistics` and `server.storage` |
+| Paperless-ngx | Token of a user that can view documents and the system status |
+| Syncthing | Its only API key, which **can also change settings** |
+
+## Security
+
+- Use a separate, unprivileged account on the server. hostglass only runs read commands,
+  but the SSH key could run anything that account can.
+- hostglass checks SSH host keys and has no option to skip that.
+- Keys travel inside the SSH connection and stay out of the server's process list.
+- Anyone who takes the display has its SSH key and API keys.
+
+## License
+
+MIT

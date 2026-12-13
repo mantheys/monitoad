@@ -1,0 +1,133 @@
+"""Find services, then read them on every refresh."""
+
+from __future__ import annotations
+
+import json
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import modules, probe, transport
+from .config import Config
+from .modules import DOWN, Module, Reading
+
+# Ports that are never one of our web services; an HTTP request would only fill their logs.
+_NOT_HTTP = {21, 22, 23, 25, 53, 110, 139, 143, 445, 465, 587, 993, 995, 1883, 2049, 3306, 5432, 6379, 22000, 27017}
+_MAX_SCAN = 40
+
+
+@dataclass
+class Service:
+    module: Module
+    url: str | None
+    reading: Reading = field(default_factory=lambda: Reading(DOWN, "waiting"))
+
+
+@dataclass
+class Snapshot:
+    ts: float
+    host: probe.Host
+    services: list[Service]
+    error: str = ""
+
+
+class Monitor:
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self.mods = [m for m in modules.ALL if cfg.service(m.id).enabled]
+        self.found: dict[str, str] = {m.id: u for m in self.mods if (u := cfg.service(m.id).url)}
+        self.scanned = False
+        self.last = Snapshot(0, probe.Host(), [])
+
+    # --- detection ---------------------------------------------------------
+
+    def detect(self) -> dict[str, str]:
+        """Return {module id: url}. Raises TransportError if the server is unreachable."""
+        script = probe.Script()
+        script.listeners()
+        sections = script.split(transport.run(self.cfg, script.text(), 20))
+        if not sections.get("curl", "").strip():
+            raise transport.TransportError("curl is not installed on the server")
+        ports = probe.parse_listeners(sections.get("listen", ""))
+
+        missing = [m for m in self.mods if m.id not in self.found]
+        self._try([(m, p) for m in missing for p in m.default_ports if p in ports], ports)
+
+        missing = [m for m in self.mods if m.id not in self.found]
+        # Once per start: asking every web port for every module is noisy in their logs.
+        if missing and self.cfg.scan_other_ports and not self.scanned:
+            others = [p for p in sorted(ports) if p not in _NOT_HTTP][:_MAX_SCAN]
+            self._try([(m, p) for m in missing for p in others if p not in m.default_ports], ports)
+            self.scanned = True
+        self._remember()
+        return self.found
+
+    def _try(self, pairs: list[tuple[Module, int]], ports: dict[int, str]) -> None:
+        if not pairs:
+            return
+        script = probe.Script()
+        for m, p in pairs:
+            script.http(f"{m.id} {p}", f"http://{ports[p]}:{p}", m.signature, max_time=2)
+        sections = script.split(transport.run(self.cfg, script.text(), 15 + 2 * len(pairs)))
+        for m, p in pairs:
+            r = probe.parse_response(sections.get(f"http {m.id} {p}", ""))
+            if m.id not in self.found and m.matches(r):
+                self.found[m.id] = f"http://{ports[p]}:{p}"
+
+    def _remember(self) -> None:
+        """Keep found services on disk, so one that is stopped at startup shows as down."""
+        path = Path(self.cfg.state_file).expanduser()
+        try:
+            saved = json.loads(path.read_text())
+            old = dict(saved[self.cfg.host])
+        except (OSError, ValueError, TypeError, KeyError):
+            saved, old = {}, {}
+        for m in self.mods:
+            if m.id not in self.found and isinstance(old.get(m.id), str):
+                self.found[m.id] = old[m.id]
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({**saved, self.cfg.host: self.found}))
+        except OSError:
+            pass  # read-only system: detection still works, memory does not
+
+    # --- refresh -----------------------------------------------------------
+
+    def refresh(self) -> Snapshot:
+        """Read everything once. On failure keep the old data and set `error`."""
+        script = probe.Script()
+        script.host()
+        active = []
+        for m in self.mods:
+            if url := self.found.get(m.id):
+                key = self.cfg.service(m.id).api_key()
+                reqs = m.requests(key)
+                for name, req in reqs.items():
+                    script.http(f"{m.id} {name}", url, req)
+                active.append((m, url, reqs, key is not None))
+        try:
+            out = transport.run(self.cfg, script.text(), 15 + 4 * script.n_http)
+        except transport.TransportError as e:
+            self.last.error = str(e)
+            return self.last
+        sections = script.split(out)
+
+        services = []
+        for m, url, reqs, has_key in active:
+            rs = {n: probe.parse_response(sections.get(f"http {m.id} {n}", "")) for n in reqs}
+            services.append(Service(m, url, _read(m, rs, has_key)))
+        for m in self.mods:
+            if m.id not in self.found and self.cfg.service(m.id).expect:
+                services.append(Service(m, None, Reading(DOWN, "not found")))
+        self.last = Snapshot(time.time(), probe.parse_host(sections), services)
+        return self.last
+
+
+def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:
+    if all(r.status == 0 for r in rs.values()):
+        return Reading(DOWN, "no answer")
+    try:
+        return m.read(rs, has_key)
+    except (TypeError, ValueError, KeyError, AttributeError) as e:
+        # A service changed its API. Say so instead of taking the dashboard down.
+        return Reading(modules.WARN, "unexpected answer", [modules.Row("Module error", type(e).__name__)])
