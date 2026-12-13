@@ -9,8 +9,7 @@ Point it at a server over SSH. It finds the services running there and shows the
 [history graphs](docs/history.png).*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
-Paperless-ngx and Syncthing. Counts with an API key are confirmed for Immich and Paperless-ngx;
-Syncthing's are tested against a fake server. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
+Paperless-ngx and Syncthing. Counts with an API key are confirmed for all three, on that same server. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
 Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 ## What it does
@@ -28,6 +27,7 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
 - It knows three services so far. If you have a browser on the display,
   [Homepage](https://github.com/gethomepage/homepage) supports far more.
 - It sends no alerts, and its history covers only the last six hours, in memory. Use [Beszel](https://github.com/henrygd/beszel) for that.
+- For Syncthing it reads the overall sync state, not the errors of single folders.
 - It shows one server, on 32-bit landscape framebuffers only.
 - It finds plain HTTP services. For one that is only reachable through HTTPS, set its `url`.
 
