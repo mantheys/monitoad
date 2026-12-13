@@ -22,3 +22,6 @@
 An HTTP agent on the server was the main alternative. It would keep the SSH key and the API
 keys off the display, which is safer, but each server would need an install, updates
 and an open port.
+
+The optional [collector](COLLECTOR.md) gets most of that safety over the same SSH port: a login
+that can only run one program, which reads the keys on the server and prints the results.

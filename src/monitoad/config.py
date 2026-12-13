@@ -34,6 +34,7 @@ class ServiceConfig:
 @dataclass
 class Config:
     host: str = "local"  # "local", or anything ssh accepts: "user@host" or an ssh_config alias
+    collector: bool = False  # the SSH login runs monitoad-collect, see docs/COLLECTOR.md
     ssh_options: list[str] = field(default_factory=list)
     interval: int = 20
     scan_other_ports: bool = True

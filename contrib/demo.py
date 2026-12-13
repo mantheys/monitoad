@@ -43,11 +43,11 @@ host = probe.Host(
     disks=[probe.Disk("/", 244140625, 92773437, 38), probe.Disk("/srv/media", 1953125000, 1425781250, 73)],
 )  # fmt: skip
 snap = Snapshot(NOW, host, [
-    Service(m, f"http://127.0.0.1:{m.default_ports[0]}", m.read(ANSWERS[m.id], True), 0.024, Watch(NOW - 86400)) for m in ALL
+    Service(m, f"http://127.0.0.1:{m.default_ports[0]}", m.read(ANSWERS[m.id], True), 0.024, True, Watch(NOW - 86400)) for m in ALL
 ])  # fmt: skip
 out = sys.argv[1]
 pages.overview(1024, 768, snap, NOW).image.save(f"{out}/overview.png")
-pages.detail(1024, 768, snap, snap.services[0], True, NOW).image.save(f"{out}/detail.png")
+pages.detail(1024, 768, snap, snap.services[0], NOW).image.save(f"{out}/detail.png")
 
 samples = [
     Sample(NOW - 60 * i, 12 + 9 * math.sin(i / 25) + (45 if 120 < i < 150 else 0), 31 + i / 60, 46 + 4 * math.sin(i / 25))

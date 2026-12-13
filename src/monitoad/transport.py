@@ -29,7 +29,9 @@ def _command(cfg: Config) -> list[str]:
         "-o", f"ControlPath={runtime}/monitoad-%C",
         "-o", "ControlPersist=120",
         *cfg.ssh_options,
-        "--", cfg.host, "sh -s",
+        "--", cfg.host,
+        # A collector login ignores any command and always runs monitoad-collect.
+        *([] if cfg.collector else ["sh -s"]),
     ]  # fmt: skip
 
 

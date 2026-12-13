@@ -24,6 +24,7 @@ class Service:
     url: str | None
     reading: Reading = field(default_factory=lambda: Reading(DOWN, "waiting"))
     seconds: float | None = None  # how long the signature request took in the last refresh
+    has_key: bool = False
     watch: Watch | None = None
 
 
@@ -79,6 +80,9 @@ class Monitor:
 
     def detect(self) -> dict[str, str]:
         """Return {module id: url}. Raises TransportError if the server is unreachable."""
+        if self.cfg.collector:
+            self.found = {s.module.id: s.url or "" for s in self.fetch()[1]}
+            return self.found
         script = probe.Script()
         script.listeners()
         sections = script.split(transport.run(self.cfg, script.text(), 20))
@@ -131,46 +135,12 @@ class Monitor:
 
     def refresh(self) -> Snapshot:
         """Read everything once. On failure keep the old data and set `error`."""
-        script = probe.Script()
-        script.host()
-        active = []
-        for m in self.mods:
-            if url := self.found.get(m.id):
-                key = self.cfg.service(m.id).api_key()
-                reqs = m.requests(key)
-                kept = {}
-                for name, req in reqs.items():
-                    when, r = self.cache.get((m.id, name), (0.0, None))
-                    if r and time.monotonic() - when < req.every:
-                        kept[name] = r
-                    else:
-                        script.http(f"{m.id} {name}", url, req)
-                active.append((m, url, reqs, kept, key is not None))
         try:
-            out = transport.run(self.cfg, script.text(), 15 + 4 * script.n_http)
+            host, services = self.fetch()
         except transport.TransportError as e:
             self.last.error = str(e)
             self.history.append(Sample(self.now()))
             return self.last
-        sections = script.split(out)
-
-        services = []
-        for m, url, reqs, kept, has_key in active:
-            live = {n: script.response(sections, f"{m.id} {n}") for n in reqs if n not in kept}
-            for n, r in live.items():
-                if r.ok and reqs[n].every:
-                    self.cache[m.id, n] = (time.monotonic(), r)
-            if all(r.status == 0 for r in live.values()):
-                reading = Reading(DOWN, "no answer")
-            else:
-                reading = _read(m, live | kept, has_key)
-            s = Service(m, url, reading)
-            s.seconds = next((r.seconds for n, r in live.items() if reqs[n] == m.signature), None)
-            services.append(s)
-        for m in self.mods:
-            if m.id not in self.found and self.cfg.service(m.id).expect:
-                services.append(Service(m, None, Reading(DOWN, "not found")))
-        host = probe.parse_host(sections)
         if host.time is not None:
             offset = host.time - time.time()
             # The server reports whole seconds, so ignore small differences.
@@ -182,6 +152,47 @@ class Monitor:
         self.history.append(_sample(now, host))
         self.last = Snapshot(now, host, services)
         return self.last
+
+    def fetch(self) -> tuple[probe.Host, list[Service]]:
+        """One reading of the server, without history."""
+        if self.cfg.collector:
+            from . import collect
+
+            return collect.loads(transport.run(self.cfg, "", 45))
+        script = probe.Script()
+        script.host()
+        active = []
+        for m in self.mods:
+            if url := self.found.get(m.id):
+                key = self.cfg.service(m.id).api_key()
+                reqs = m.requests(key)
+                kept = {}
+                for name, req in reqs.items():
+                    when, r = self.cache.get((m.id, name), (0.0, None))
+                    if r and 0 <= time.time() - when < req.every:
+                        kept[name] = r
+                    else:
+                        script.http(f"{m.id} {name}", url, req)
+                active.append((m, url, reqs, kept, key is not None))
+        sections = script.split(transport.run(self.cfg, script.text(), 15 + 4 * script.n_http))
+
+        services = []
+        for m, url, reqs, kept, has_key in active:
+            live = {n: script.response(sections, f"{m.id} {n}") for n in reqs if n not in kept}
+            for n, r in live.items():
+                if r.ok and reqs[n].every:
+                    self.cache[m.id, n] = (time.time(), r)
+            if all(r.status == 0 for r in live.values()):
+                reading = Reading(DOWN, "no answer")
+            else:
+                reading = _read(m, live | kept, has_key)
+            s = Service(m, url, reading, has_key=has_key)
+            s.seconds = next((r.seconds for n, r in live.items() if reqs[n] == m.signature), None)
+            services.append(s)
+        for m in self.mods:
+            if m.id not in self.found and self.cfg.service(m.id).expect:
+                services.append(Service(m, None, Reading(DOWN, "not found")))
+        return probe.parse_host(sections), services
 
     def now(self) -> float:
         return time.time() + self.clock_offset

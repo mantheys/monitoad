@@ -1,0 +1,121 @@
+"""The optional server side: read everything once and print it as JSON.
+
+It runs as the forced command of an SSH login, so a display with that login gets the
+numbers on the dashboard and nothing else. The API keys stay on the server.
+It takes no input: arguments, stdin and SSH_ORIGINAL_COMMAND are ignored.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from dataclasses import asdict, fields
+from pathlib import Path
+
+from . import modules, probe
+from .config import ConfigError, load
+from .core import Monitor, Service
+from .modules import DOWN, UP, WARN, Reading, Row
+from .transport import TransportError
+
+CONFIG = "/etc/monitoad/collector.toml"
+RESCAN_S = 900
+FORMAT = 1
+
+
+def dumps(host: probe.Host, services: list[Service]) -> str:
+    return json.dumps({
+        "format": FORMAT,
+        "host": asdict(host),
+        "services": [
+            {
+                "id": s.module.id,
+                "name": s.module.name,
+                "url": s.url,
+                "state": s.reading.state,
+                "summary": s.reading.summary,
+                "rows": [[r.label, r.value, r.state] for r in s.reading.rows],
+                "seconds": s.seconds,
+                "has_key": s.has_key,
+            }
+            for s in services
+        ],
+    })  # fmt: skip
+
+
+def loads(text: str) -> tuple[probe.Host, list[Service]]:
+    """The reverse of dumps. Raises TransportError on anything unexpected."""
+    try:
+        data = json.loads(text)
+        if data["format"] != FORMAT:
+            raise TransportError("the collector on the server has a different version")
+        known = {f.name for f in fields(probe.Host)}
+        raw = {k: v for k, v in data["host"].items() if k in known}
+        raw["disks"] = [probe.Disk(**d) for d in raw["disks"]]
+        return probe.Host(**raw), [_service(s) for s in data["services"]]
+    except (ValueError, TypeError, KeyError, AttributeError) as e:
+        raise TransportError("the server did not answer like monitoad-collect") from e
+
+
+def _service(s: dict) -> Service:
+    module = next((m for m in modules.ALL if m.id == s["id"]), None)
+    if module is None:  # the collector may know services this display does not
+        module = modules.Module()
+        module.id, module.name = str(s["id"]), str(s["name"])
+    state = s["state"] if s["state"] in (UP, WARN, DOWN) else WARN
+    rows = [Row(str(label), str(value), str(color)) for label, value, color in s["rows"]]
+    seconds = None if s["seconds"] is None else float(s["seconds"])
+    url = None if s["url"] is None else str(s["url"])
+    return Service(module, url, Reading(state, str(s["summary"]), rows), seconds, bool(s["has_key"]))
+
+
+def collect(config_path: str) -> str:
+    """Each call is a new process, so what Monitor learns is kept in a file."""
+    cfg = load(config_path)
+    cfg.host, cfg.collector = "local", False
+    mon = Monitor(cfg)
+    path = Path(cfg.state_file).expanduser().with_suffix(".collector")
+    scan_ts = 0.0
+    try:
+        old = json.loads(path.read_text())
+        scan_ts = float(old["scan_ts"])
+        mon.scanned = True
+        mon.found = {**old["found"], **mon.found}
+        mon.cache = {(m, n): (ts, probe.Response(**r)) for m, n, ts, r in old["cache"]}
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    if not 0 <= time.time() - scan_ts < RESCAN_S:
+        mon.detect()
+        scan_ts = time.time()
+    out = dumps(*mon.fetch())
+    state = {
+        "scan_ts": scan_ts,
+        "found": mon.found,
+        "cache": [[m, n, ts, asdict(r)] for (m, n), (ts, r) in mon.cache.items()],
+    }
+    tmp = path.with_suffix(f".{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(state))
+        tmp.replace(path)
+    except OSError as e:
+        print(f"monitoad-collect: cannot save state: {e}", file=sys.stderr)
+    return out
+
+
+def main() -> int:
+    try:
+        print(collect(CONFIG))
+        return 0
+    except (ConfigError, TransportError) as e:
+        print(f"monitoad-collect: {e}", file=sys.stderr)
+        return 1
+
+
+def cli() -> None:
+    sys.exit(main())  # zipapp ignores a returned exit code
+
+
+if __name__ == "__main__":
+    cli()

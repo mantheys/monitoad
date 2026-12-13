@@ -1,0 +1,36 @@
+# Keeping the API keys on the server
+
+By default the display holds the API keys and an SSH login that can run any command its
+account can. If the display could be lost or shared, use the collector instead.
+
+`monitoad-collect` is one file on the server. It reads the keys there and prints the numbers
+the dashboard shows. The display's SSH login can run it and nothing else.
+
+| | Default | Collector |
+|---|---|---|
+| Installed on the server | Nothing | One file, one account, one config folder |
+| API keys are on | The display | The server |
+| A stolen display can | Run commands as the SSH account, use the keys | Read the dashboard's numbers, from your network only |
+
+## Set it up
+
+You need Python 3.11+ and curl on the server.
+
+1. On your computer, run `contrib/build-collector.sh`. It makes `dist/monitoad-collect`.
+2. Make a new SSH key for the display: `ssh-keygen -t ed25519 -N '' -f display`
+3. Put `monitoad-collect`, `contrib/install-collector.sh`, `display.pub` and one file per API
+   key (`immich.key`, `paperless.key`, `syncthing.key`) in one folder and copy it to the server.
+4. Run as root on the server, with your own network and a free user id:
+   `sh install-collector.sh 192.0.2.0/24 5900`
+   It prints the services it found and how to remove everything.
+5. On the display, set this in the config and remove the `[services]` tables with keys:
+
+```toml
+[server]
+host = "monitoad@server.example"
+collector = true
+ssh_options = ["-i", "/etc/monitoad/display"]
+```
+
+Run the installer again to update the collector. If the two sides no longer match, the
+display says that the collector has a different version.

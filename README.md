@@ -16,7 +16,8 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 - **Finds services by itself.** It lists the server's listening ports and recognises each
   service by its answer, not by container labels or a config file. No login is needed.
-- **Installs nothing on the server.** It needs an SSH login and `curl` there.
+- **Installs nothing on the server.** It needs an SSH login and `curl` there. An optional
+  [collector](docs/COLLECTOR.md) keeps the API keys off the display.
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
   `/dev/input`. It uses Python and Pillow, and about 30 MB of memory.
 - **Is modular.** One service is one Python file of about 50 lines. See
@@ -66,7 +67,8 @@ counts and health. Put each key in its own file and name it in `api_key_file`.
   but the SSH key could run anything that account can.
 - monitoad checks SSH host keys and has no option to skip that.
 - Keys travel inside the SSH connection and stay out of the server's process list.
-- Anyone who takes the display has its SSH key and API keys.
+- Anyone who takes the display has its SSH key and API keys. To keep the keys on the server and
+  limit that login to one command, use the [collector](docs/COLLECTOR.md).
 
 ## License
 

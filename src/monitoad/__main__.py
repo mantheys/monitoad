@@ -51,8 +51,7 @@ class App:
             return pages.history(width, height, snap, self.mon.history, self.mon.now())
         for s in snap.services:
             if s.module.id == self.page_id:
-                has_key = self.cfg.service(s.module.id).api_key_file is not None
-                return pages.detail(width, height, snap, s, has_key, self.mon.now())
+                return pages.detail(width, height, snap, s, self.mon.now())
         return pages.overview(width, height, snap, self.mon.now())
 
     def run(self) -> None:

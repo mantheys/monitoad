@@ -262,7 +262,7 @@ def history(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], 
     return Page(c.image, [((0, 0, width, height), "overview")])
 
 
-def detail(width: int, height: int, snap: Snapshot, s: Service, has_key: bool, now: float) -> Page:
+def detail(width: int, height: int, snap: Snapshot, s: Service, now: float) -> Page:
     c = Canvas(width, height)
     _header(c, s.module.name, snap.host.name, now)
     c.card(40, 146, c.w - 80, c.h - 206)
@@ -279,7 +279,7 @@ def detail(width: int, height: int, snap: Snapshot, s: Service, has_key: bool, n
         c.text(68, y, row.label, 22, MUTE)
         c.text(c.w - 68, y, row.value, 22, STATE_COLOR.get(row.state, TXT), bold=True, right=True, max_w=c.w / 2)
         y += 44
-    if not has_key and s.module.key_hint and y <= limit:
+    if not s.has_key and s.module.key_hint and y <= limit:
         c.text(68, y + 8, f"Add an API key to see {s.module.key_hint}.", 18, MUTE, max_w=c.w - 136)
     _footer(c, snap, "tap to go back")
     return Page(c.image, [((0, 0, width, height), "overview")])

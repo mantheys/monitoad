@@ -1,0 +1,53 @@
+#!/bin/sh
+# Set up monitoad-collect on the server. Run as root, from a folder that holds:
+#   monitoad-collect   built with contrib/build-collector.sh
+#   display.pub        public SSH key of the display
+#   *.key              one API key per file: immich.key, paperless.key, syncthing.key (optional)
+# Usage: install-collector.sh NETWORK UID     for example: install-collector.sh 192.0.2.0/24 5900
+# NETWORK is where the display may connect from. UID must be free, also inside containers.
+# It creates one account that can only run monitoad-collect. Running it again updates it.
+set -eu
+[ "$(id -u)" = 0 ] && [ $# -eq 2 ] || { sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 2; }
+from=$1 uid=$2 user=monitoad home=/var/lib/monitoad etc=/etc/monitoad
+cd "$(dirname "$0")"
+case "$from" in *[!0-9a-fA-F.:/,]*) echo "odd network: $from"; exit 2;; esac
+[ -s monitoad-collect ] && [ "$(grep -c . display.pub)" = 1 ] || { echo "files missing"; exit 2; }
+grep -qE '^ssh-ed25519 [A-Za-z0-9+/=]+( |$)' display.pub || { echo "display.pub is not an ed25519 key"; exit 2; }
+
+python3 -c 'import tomllib' 2>/dev/null || { echo "needs Python 3.11 or newer"; exit 1; }
+command -v curl >/dev/null || { echo "needs curl"; exit 1; }
+
+if ! getent passwd "$user" >/dev/null; then
+    if getent passwd "$uid" || getent group "$uid" || ps -eo uid= | grep -qx " *$uid"; then
+        echo "uid $uid is already in use, nothing changed"; exit 1
+    fi
+    useradd --uid "$uid" --user-group --no-create-home --home-dir "$home" --shell /bin/sh "$user"
+fi
+
+# The account owns only its state folder, so it cannot change its own login rules or keys.
+install -d -o root -g root -m 755 "$home" "$home/.ssh"
+install -d -o "$user" -g "$user" -m 700 "$home/state"
+install -d -o root -g "$user" -m 750 "$etc" "$etc/keys"
+install -o root -g root -m 755 monitoad-collect /usr/local/bin/monitoad-collect
+printf 'restrict,from="%s",command="/usr/local/bin/monitoad-collect" %s\n' "$from" "$(cat display.pub)" > "$home/.ssh/authorized_keys"
+chmod 644 "$home/.ssh/authorized_keys"
+
+for key in immich paperless syncthing; do
+    [ -s "$key.key" ] || continue
+    install -o root -g "$user" -m 640 "$key.key" "$etc/keys/$key.key"
+    rm -f "$key.key"
+done
+{
+    printf '[server]\nstate_file = "%s/state/services.json"\n' "$home"
+    for key in immich paperless syncthing; do
+        [ ! -s "$etc/keys/$key.key" ] || printf '\n[services.%s]\napi_key_file = "%s/keys/%s.key"\n' "$key" "$etc" "$key"
+    done
+} > "$etc/collector.toml"
+chown root:"$user" "$etc/collector.toml"
+chmod 640 "$etc/collector.toml"
+
+runuser -u "$user" -- /usr/local/bin/monitoad-collect | python3 -c '
+import json, sys
+for s in json.load(sys.stdin)["services"]:
+    print(s["name"], s["state"], s["summary"])'
+echo "Done. To remove it all: userdel $user; rm -r $home $etc /usr/local/bin/monitoad-collect"

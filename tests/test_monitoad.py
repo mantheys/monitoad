@@ -10,7 +10,7 @@ from unittest import mock
 
 from PIL import Image
 
-from monitoad import config, probe, touch
+from monitoad import collect, config, probe, touch
 from monitoad.core import Monitor
 from monitoad.modules import DOWN, UP, WARN
 from monitoad.ui import pages
@@ -136,6 +136,40 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual(mon.refresh().services[0].reading.summary, "1,234 items")
         mon.found["immich"] = "http://127.0.0.1:1"
         self.assertEqual(mon.refresh().services[0].reading.state, DOWN)
+
+    def collector_config(self):
+        lines = [f'[server]\nstate_file = "{self.dir.name}/state.json"']
+        Path(self.dir.name, "key").write_text(KEY)
+        for n, s in self.servers.items():
+            lines.append(
+                f'[services.{n}]\nurl = "http://127.0.0.1:{s.server_port}"\napi_key_file = "{self.dir.name}/key"'
+            )
+        path = Path(self.dir.name, "collector.toml")
+        path.write_text("\n".join(lines))
+        return str(path)
+
+    def test_collector_gives_the_display_the_same_reading_without_keys(self):
+        path = self.collector_config()
+        text = collect.collect(path)
+        self.assertNotIn(KEY, text)
+        self.assertNotIn(KEY, "".join(p.read_text() for p in Path(self.dir.name).glob("state*")))
+        host, services = collect.loads(text)
+        self.assertGreater(host.mem_total_kb, 0)
+        direct = self.monitor(key=True).refresh().services
+        self.assertEqual([s.reading for s in services], [s.reading for s in direct])
+        self.assertTrue(all(s.has_key for s in services))
+        self.servers["immich"].routes = {**IMMICH, "/api/server/statistics": (True, {}, {"photos": 1})}
+        self.assertEqual(collect.loads(collect.collect(path))[1][0].reading.summary, "1,234 items")
+
+    def test_display_reads_from_a_collector(self):
+        text = collect.collect(self.collector_config())
+        mon = Monitor(config.Config(host="x", collector=True))
+        with mock.patch("monitoad.transport.run", lambda *a: text):
+            self.assertEqual(set(mon.detect()), {"immich", "paperless", "syncthing"})
+            self.assertEqual(mon.refresh().services[0].watch.outages, 0)
+        for bad in ("", "Welcome to Debian", "[]", '{"format": 2}', '{"format": 1, "host": {}, "services": []}'):
+            with mock.patch("monitoad.transport.run", lambda *a, bad=bad: bad):
+                self.assertNotEqual(mon.refresh().error, "")
 
     def test_wrong_display_clock_is_corrected(self):
         mon = self.monitor()
