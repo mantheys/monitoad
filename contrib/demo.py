@@ -3,10 +3,10 @@
 import sys
 import time
 
-from hostglass import probe
-from hostglass.core import Service, Snapshot
-from hostglass.modules import ALL, Response
-from hostglass.ui import pages
+from monitoad import probe
+from monitoad.core import Service, Snapshot
+from monitoad.modules import ALL, Response
+from monitoad.ui import pages
 
 NOW = time.mktime((2026, 1, 15, 20, 15, 0, 0, 0, -1))
 

@@ -40,7 +40,7 @@ class Config:
     framebuffer: str = "/dev/fb0"
     take_console: bool = False
     touch_device: str = "auto"  # "auto", "none", or /dev/input/eventN
-    state_file: str = "~/.local/state/hostglass/services.json"
+    state_file: str = "~/.local/state/monitoad/services.json"
     services: dict[str, ServiceConfig] = field(default_factory=dict)
 
     def service(self, module_id: str) -> ServiceConfig:
@@ -65,7 +65,7 @@ def _build(cls, data: dict, where: str):
 def load(path: str | None) -> Config:
     if path is None:
         default = Path(os.environ.get("XDG_CONFIG_HOME", "~/.config")).expanduser()
-        default = default / "hostglass" / "config.toml"
+        default = default / "monitoad" / "config.toml"
         if not default.exists():
             return Config()
         path = str(default)

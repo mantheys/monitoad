@@ -1,4 +1,4 @@
-"""Command line: `hostglass run`, `hostglass detect`, `hostglass png FILE`."""
+"""Command line: `monitoad run`, `monitoad detect`, `monitoad png FILE`."""
 
 from __future__ import annotations
 
@@ -92,9 +92,9 @@ def _size(text: str) -> tuple[int, int]:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(prog="hostglass", description=__doc__)
+    ap = argparse.ArgumentParser(prog="monitoad", description=__doc__)
     ap.add_argument("--version", action="version", version=__version__)
-    ap.add_argument("-c", "--config", help="default: ~/.config/hostglass/config.toml")
+    ap.add_argument("-c", "--config", help="default: ~/.config/monitoad/config.toml")
     ap.add_argument("-v", "--verbose", action="store_true", help="log every tap, to check a touchscreen")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run", help="show the dashboard on the framebuffer")
@@ -122,7 +122,7 @@ def main() -> int:
         app.draw(*args.size).image.save(args.file)
         return 0
     except (config.ConfigError, transport.TransportError, OSError) as e:
-        print(f"hostglass: {e}", file=sys.stderr)
+        print(f"monitoad: {e}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:
         return 130

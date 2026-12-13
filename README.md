@@ -1,4 +1,4 @@
-# hostglass
+# monitoad
 
 A small dashboard for a Linux server, drawn straight on a screen you already have.
 Point it at a server over SSH. It finds the services running there and shows their state.
@@ -36,13 +36,13 @@ You need Python 3.11+, Pillow and the DejaVu fonts. From a checkout:
 
 ```sh
 export PYTHONPATH=src
-python3 -m hostglass detect         # what is running on this machine?
-python3 -m hostglass png out.png    # draw the dashboard to a file
-sudo -E python3 -m hostglass run    # show it on the framebuffer
+python3 -m monitoad detect         # what is running on this machine?
+python3 -m monitoad png out.png    # draw the dashboard to a file
+sudo -E python3 -m monitoad run    # show it on the framebuffer
 ```
 
 For a remote server, copy [examples/config.toml](examples/config.toml) to
-`~/.config/hostglass/config.toml` and set `host`. SSH must already work without a
+`~/.config/monitoad/config.toml` and set `host`. SSH must already work without a
 prompt, and the host key must already be known: connect once by hand first.
 
 Service files for systemd and OpenRC are in [contrib/](contrib/).
@@ -60,9 +60,9 @@ counts and health. Put each key in its own file and name it in `api_key_file`.
 
 ## Security
 
-- Use a separate, unprivileged account on the server. hostglass only runs read commands,
+- Use a separate, unprivileged account on the server. monitoad only runs read commands,
   but the SSH key could run anything that account can.
-- hostglass checks SSH host keys and has no option to skip that.
+- monitoad checks SSH host keys and has no option to skip that.
 - Keys travel inside the SSH connection and stay out of the server's process list.
 - Anyone who takes the display has its SSH key and API keys.
 

@@ -3,7 +3,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "hostglass"
+name = "monitoad"
 description = "A small framebuffer dashboard that finds the services on your Linux server"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -13,10 +13,10 @@ dependencies = ["Pillow>=10.1"]
 dynamic = ["version"]
 
 [project.scripts]
-hostglass = "hostglass.__main__:main"
+monitoad = "monitoad.__main__:main"
 
 [tool.hatch.version]
-path = "src/hostglass/__init__.py"
+path = "src/monitoad/__init__.py"
 
 [tool.ruff]
 line-length = 110

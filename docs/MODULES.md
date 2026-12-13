@@ -1,6 +1,6 @@
 # Writing a module
 
-A module teaches hostglass one service. It is one file in `src/hostglass/modules/`
+A module teaches monitoad one service. It is one file in `src/monitoad/modules/`
 with one class, added to `ALL` in `modules/__init__.py`.
 
 ```python
@@ -36,4 +36,4 @@ class Example(Module):
 - `Response.obj()` returns `{}` for errors and non-JSON, so read fields with `.get()`.
 - A service that does not answer at all is shown as down without calling `read()`.
 - Show no personal data: counts, not names, titles or file paths.
-- Add fake answers for the service to `tests/test_hostglass.py`.
+- Add fake answers for the service to `tests/test_monitoad.py`.

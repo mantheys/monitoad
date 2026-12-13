@@ -10,10 +10,10 @@ from unittest import mock
 
 from PIL import Image
 
-from hostglass import config, probe, touch
-from hostglass.core import Monitor
-from hostglass.modules import DOWN, UP, WARN
-from hostglass.ui import pages
+from monitoad import config, probe, touch
+from monitoad.core import Monitor
+from monitoad.modules import DOWN, UP, WARN
+from monitoad.ui import pages
 
 KEY = "test-key"
 
@@ -117,7 +117,7 @@ class EndToEnd(unittest.TestCase):
 
     def test_wrong_display_clock_is_corrected(self):
         mon = self.monitor()
-        with mock.patch("hostglass.core.time.time", lambda: 1000.0):
+        with mock.patch("monitoad.core.time.time", lambda: 1000.0):
             snap = mon.refresh()
         self.assertEqual(snap.ts, snap.host.time)
 
@@ -169,8 +169,8 @@ class Screen(unittest.TestCase):
         self.assertEqual([t for e in events if (t := d.feed(*e))], [(0.5, 0.5)])
 
     def test_overview_targets(self):
-        from hostglass.core import Service, Snapshot
-        from hostglass.modules import ALL, Reading
+        from monitoad.core import Service, Snapshot
+        from monitoad.modules import ALL, Reading
 
         snap = Snapshot(1, probe.Host(), [Service(m, None, Reading(UP)) for m in ALL])
         page = pages.overview(800, 480, snap, 1)

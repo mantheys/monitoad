@@ -26,7 +26,7 @@ def _command(cfg: Config) -> list[str]:
         "-o", "ConnectTimeout=8",
         # Reuse one connection: the key exchange is the slow part on old CPUs.
         "-o", "ControlMaster=auto",
-        "-o", f"ControlPath={runtime}/hostglass-%C",
+        "-o", f"ControlPath={runtime}/monitoad-%C",
         "-o", "ControlPersist=120",
         *cfg.ssh_options,
         "--", cfg.host, "sh -s",
