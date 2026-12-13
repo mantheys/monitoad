@@ -9,7 +9,8 @@ Point it at a server over SSH. It finds the services running there and shows the
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
 Paperless-ngx and Syncthing. The numbers that need an API key are only tested against fake
-servers. Framebuffer output and touch have not been tested on a real device yet.
+servers. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
+Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 ## What it does
 
@@ -17,7 +18,7 @@ servers. Framebuffer output and touch have not been tested on a real device yet.
   service by its answer, not by container labels or a config file. No login is needed.
 - **Installs nothing on the server.** It needs an SSH login and `curl` there.
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
-  `/dev/input`. It uses Python and Pillow, and about 40 MB of memory.
+  `/dev/input`. It uses Python and Pillow, and about 30 MB of memory.
 - **Is modular.** One service is one Python file of about 50 lines. See
   [docs/MODULES.md](docs/MODULES.md).
 

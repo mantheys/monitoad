@@ -6,6 +6,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -113,6 +114,12 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((paperless.state, paperless.summary), (WARN, "worker problem"))
         self.assertEqual((syncthing.state, syncthing.summary), (UP, "in sync"))
         self.assertIn("1 of 2", [r.value for r in syncthing.rows])
+
+    def test_wrong_display_clock_is_corrected(self):
+        mon = self.monitor()
+        with mock.patch("hostglass.core.time.time", lambda: 1000.0):
+            snap = mon.refresh()
+        self.assertEqual(snap.ts, snap.host.time)
 
     def test_rejected_key_is_reported(self):
         mon = self.monitor(key=True)

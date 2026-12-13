@@ -37,8 +37,9 @@ ANSWERS = {
 }
 
 host = probe.Host(
-    "homeserver", 1234567, (0.42, 0.38, 0.35), 4, 16 * 2**20, 11 * 2**20, 47,
-    [probe.Disk("/", 244140625, 92773437, 38), probe.Disk("/srv/media", 1953125000, 1425781250, 73)],
+    name="homeserver", uptime_s=1234567, load=(0.42, 0.38, 0.35), nproc=4,
+    mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
+    disks=[probe.Disk("/", 244140625, 92773437, 38), probe.Disk("/srv/media", 1953125000, 1425781250, 73)],
 )  # fmt: skip
 snap = Snapshot(NOW, host, [Service(m, None, m.read(ANSWERS[m.id], True)) for m in ALL])
 out = sys.argv[1]

@@ -37,6 +37,7 @@ class Monitor:
         self.mods = [m for m in modules.ALL if cfg.service(m.id).enabled]
         self.found: dict[str, str] = {m.id: u for m in self.mods if (u := cfg.service(m.id).url)}
         self.scanned = False
+        self.clock_offset = 0.0  # server time minus ours: old displays often have no working clock
         self.last = Snapshot(0, probe.Host(), [])
 
     # --- detection ---------------------------------------------------------
@@ -119,8 +120,16 @@ class Monitor:
         for m in self.mods:
             if m.id not in self.found and self.cfg.service(m.id).expect:
                 services.append(Service(m, None, Reading(DOWN, "not found")))
-        self.last = Snapshot(time.time(), probe.parse_host(sections), services)
+        host = probe.parse_host(sections)
+        if host.time is not None:
+            offset = host.time - time.time()
+            # The server reports whole seconds, so ignore small differences.
+            self.clock_offset = offset if abs(offset) > 5 else 0.0
+        self.last = Snapshot(self.now(), host, services)
         return self.last
+
+    def now(self) -> float:
+        return time.time() + self.clock_offset
 
 
 def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:

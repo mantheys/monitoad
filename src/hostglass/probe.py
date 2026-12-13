@@ -17,6 +17,7 @@ MAX_BODY = 65536
 
 _HOST_SCRIPT = r"""
 mark host; hostname
+mark time; date +%s
 mark uptime; cut -d. -f1 /proc/uptime
 mark load; cat /proc/loadavg
 mark nproc; nproc
@@ -83,6 +84,7 @@ class Disk:
 @dataclass
 class Host:
     name: str = "server"
+    time: int | None = None  # server clock, in seconds since 1970
     uptime_s: int | None = None
     load: tuple[float, float, float] | None = None
     nproc: int = 1
@@ -156,6 +158,8 @@ def parse_response(raw: str) -> Response:
 def parse_host(sections: dict[str, str]) -> Host:
     h = Host()
     h.name = sections.get("host", "").strip() or h.name
+    if (now := sections.get("time", "").strip()).isdigit():
+        h.time = int(now)
     if (up := sections.get("uptime", "").strip()).isdigit():
         h.uptime_s = int(up)
     load = sections.get("load", "").split()

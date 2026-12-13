@@ -19,8 +19,9 @@ RESCAN_S = 900
 class App:
     """The screen loop. Fetching runs in a thread so taps answer at once."""
 
-    def __init__(self, cfg: config.Config) -> None:
+    def __init__(self, cfg: config.Config, verbose: bool = False) -> None:
         self.cfg = cfg
+        self.verbose = verbose
         self.mon = Monitor(cfg)
         self.page_id = "overview"
         self.problem = "looking for services"
@@ -49,8 +50,8 @@ class App:
         for s in snap.services:
             if s.module.id == self.page_id:
                 has_key = self.cfg.service(s.module.id).api_key_file is not None
-                return pages.detail(width, height, snap, s, has_key, time.time())
-        return pages.overview(width, height, snap, time.time())
+                return pages.detail(width, height, snap, s, has_key, self.mon.now())
+        return pages.overview(width, height, snap, self.mon.now())
 
     def run(self) -> None:
         from .display import Framebuffer
@@ -67,15 +68,18 @@ class App:
                 self.changed.clear()
                 page = self.draw(fb.width, fb.height)
                 fb.show(page.image)
-                minute = int(time.time() // 60)
-                while not self.changed.is_set() and int(time.time() // 60) == minute:
+                minute = int(self.mon.now() // 60)
+                while not self.changed.is_set() and int(self.mon.now() // 60) == minute:
                     if touch is None:
                         self.changed.wait(1)
                         continue
                     if not select.select([touch.fd], [], [], 0.5)[0]:
                         continue
                     for x, y in touch.taps():
-                        if target := page.hit(x * fb.width, y * fb.height):
+                        target = page.hit(x * fb.width, y * fb.height)
+                        if self.verbose:
+                            print(f"tap {x * fb.width:.0f},{y * fb.height:.0f} -> {target}", file=sys.stderr, flush=True)
+                        if target:
                             self.page_id = target
                             self.changed.set()
         finally:
@@ -91,6 +95,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(prog="hostglass", description=__doc__)
     ap.add_argument("--version", action="version", version=__version__)
     ap.add_argument("-c", "--config", help="default: ~/.config/hostglass/config.toml")
+    ap.add_argument("-v", "--verbose", action="store_true", help="log every tap, to check a touchscreen")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("run", help="show the dashboard on the framebuffer")
     sub.add_parser("detect", help="print the services found, then exit")
@@ -100,7 +105,7 @@ def main() -> int:
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:
-        app = App(config.load(args.config))
+        app = App(config.load(args.config), args.verbose)
         if args.cmd == "run":
             app.run()
             return 0
