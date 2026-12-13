@@ -40,7 +40,8 @@ ANSWERS = {
 host = probe.Host(
     name="homeserver", uptime_s=1234567, load=(0.42, 0.38, 0.35), nproc=4,
     mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
-    disks=[probe.Disk("/", 244140625, 92773437, 38), probe.Disk("/srv/media", 1953125000, 1425781250, 73)],
+    disks=[probe.Disk("/", 244140625, 92773437, 38, 138900000, "/dev/nvme0n1p2", "ext4"),
+     probe.Disk("/srv/media", 1953125000, 1425781250, 73, 527300000, "/dev/sda1", "xfs")],
 )  # fmt: skip
 snap = Snapshot(NOW, host, [
     Service(m, f"http://127.0.0.1:{m.default_ports[0]}", m.read(ANSWERS[m.id], True), 0.024, True, Watch(NOW - 86400)) for m in ALL
@@ -55,3 +56,5 @@ samples = [
 ]
 samples[200:212] = [Sample(s.ts) for s in samples[200:212]]
 pages.history(1024, 768, snap, samples, NOW).image.save(f"{out}/history.png")
+start = {"/": (NOW - 18000, 92773437), "/srv/media": (NOW - 18000, 1423000000)}
+pages.disks(1024, 768, snap, start, NOW).image.save(f"{out}/disks.png")

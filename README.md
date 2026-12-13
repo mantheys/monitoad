@@ -5,7 +5,8 @@ Point it at a server over SSH. It finds the services running there and shows the
 
 ![Overview page with sample data](docs/overview.png)
 
-*Sample data. Tap a service for its [detail page](docs/detail.png), or the top row for
+*Sample data. Tap a service for its [detail page](docs/detail.png), or the rest for
+[disk](docs/disks.png) and
 [history graphs](docs/history.png).*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,

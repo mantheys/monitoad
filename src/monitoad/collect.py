@@ -51,12 +51,17 @@ def loads(text: str) -> tuple[probe.Host, list[Service]]:
         data = json.loads(text)
         if data["format"] != FORMAT:
             raise TransportError("the collector on the server has a different version")
-        known = {f.name for f in fields(probe.Host)}
-        raw = {k: v for k, v in data["host"].items() if k in known}
-        raw["disks"] = [probe.Disk(**d) for d in raw["disks"]]
+        raw = _known(probe.Host, data["host"])
+        raw["disks"] = [probe.Disk(**_known(probe.Disk, d)) for d in raw["disks"]]
         return probe.Host(**raw), [_service(s) for s in data["services"]]
     except (ValueError, TypeError, KeyError, AttributeError) as e:
         raise TransportError("the server did not answer like monitoad-collect") from e
+
+
+def _known(cls: type, values: dict) -> dict:
+    """Drop fields from a newer collector that this version does not have."""
+    names = {f.name for f in fields(cls)}
+    return {k: v for k, v in values.items() if k in names}
 
 
 def _service(s: dict) -> Service:

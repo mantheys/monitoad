@@ -159,6 +159,9 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual([s.reading for s in services], [s.reading for s in direct])
         self.assertTrue(all(s.has_key for s in services))
         self.servers["immich"].routes = {**IMMICH, "/api/server/statistics": (True, {}, {"photos": 1})}
+        newer = json.loads(text)
+        newer["host"]["disks"] = [{"mount": "/", "size_kb": 9, "used_kb": 1, "pct": 11, "smart": "ok"}]
+        self.assertEqual(collect.loads(json.dumps(newer))[0].disks[0].mount, "/")
         self.assertEqual(collect.loads(collect.collect(path))[1][0].reading.summary, "1,234 items")
 
     def test_display_reads_from_a_collector(self):
@@ -214,7 +217,7 @@ class Parsing(unittest.TestCase):
 
     def test_df_without_type_column(self):
         text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /mnt/my disk\n"
-        self.assertEqual(probe._parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50)])
+        self.assertEqual(probe._parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50, 50, "/dev/sda1")])
 
 
 class Screen(unittest.TestCase):
@@ -231,10 +234,21 @@ class Screen(unittest.TestCase):
         snap = Snapshot(1, probe.Host(), [Service(m, None, Reading(UP)) for m in ALL])
         page = pages.overview(800, 480, snap, 1)
         self.assertEqual(page.image.size, (800, 480))
-        (x0, y0, x1, y1), target = page.targets[2]
+        (x0, y0, x1, y1), target = next(t for t in page.targets if t[1] == "paperless")
         self.assertEqual(page.hit((x0 + x1) / 2, (y0 + y1) / 2), "paperless")
         self.assertEqual(target, "paperless")
         self.assertEqual(page.hit(100, 120), "history")
+        self.assertEqual(page.hit(450, 120), "disks")
+        self.assertEqual(page.hit(700, 120), "history")
+        self.assertEqual(page.hit(600, 350), "disks")
+
+    def test_disk_page_with_none_or_many(self):
+        from monitoad.core import Snapshot
+
+        for n in (0, 1, 30):
+            host = probe.Host(disks=[probe.Disk(f"/mnt/{i}", 100, 50, 50) for i in range(n)])
+            page = pages.disks(800, 480, Snapshot(1, host, []), {"/mnt/0": (1, 10**7)}, 1)
+            self.assertEqual(page.hit(5, 5), "overview")
 
     def test_history_with_gaps_or_nothing(self):
         from monitoad.core import Sample, Snapshot

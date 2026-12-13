@@ -81,6 +81,9 @@ class Disk:
     size_kb: int
     used_kb: int
     pct: int
+    avail_kb: int | None = None  # less than size - used: some space is reserved for root
+    device: str = ""
+    fs: str = ""
 
 
 @dataclass
@@ -191,14 +194,14 @@ def parse_host(sections: dict[str, str]) -> Host:
 def _parse_df(text: str) -> list[Disk]:
     disks, seen = [], set()
     for line in text.splitlines()[1:]:
-        m = re.match(r"(\S+)\s+(?:([a-zA-Z]\S*)\s+)?(\d+)\s+(\d+)\s+\d+\s+(\d+)%\s+(/.*)$", line)
+        m = re.match(r"(\S+)\s+(?:([a-zA-Z]\S*)\s+)?(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(/.*)$", line)
         if not m:
             continue
-        dev, fs, size, used, pct, mount = m.groups()
+        dev, fs, size, used, avail, pct, mount = m.groups()
         if fs in _SKIP_FS or int(size) == 0 or dev in seen or mount.startswith(("/boot", "/snap/")):
             continue
         seen.add(dev)  # bind mounts repeat the same device
-        disks.append(Disk(mount, int(size), int(used), int(pct)))
+        disks.append(Disk(mount, int(size), int(used), int(pct), int(avail), dev, fs or ""))
     return disks
 
 

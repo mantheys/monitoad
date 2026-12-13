@@ -156,6 +156,8 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     up = snap.host.uptime_s
     _header(c, snap.host.name, f"up {duration(up)}" if up is not None else "", now)
     _metrics(c, snap)
+    x_disk = 40 + 2 * (c.w - 60) / 4  # the third tile shows the system disk
+    page.targets.append((c.px((x_disk, 146, x_disk + (c.w - 140) / 4, 336)), "disks"))
     page.targets.append((c.px((40, 146, c.w - 40, 336)), "history"))
 
     top, gap = 356, 20
@@ -182,6 +184,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     x = 40 + cw + gap
     c.card(x, top, cw, ch)
     c.text(x + 24, top + 22, "DISKS", 20, MUTE)
+    page.targets.append((c.px((x, top, x + cw, top + ch)), "disks"))
     others = [d for d in snap.host.disks if d.mount != "/"]
     y = top + 62
     for d in others[: max(1, int((ch - 62) // 92))]:
@@ -192,7 +195,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
         y += 92
     if not others:
         c.text(x + 24, y, "only the system disk", 20, MUTE)
-    _footer(c, snap, "tap a service for details" if snap.services else "")
+    _footer(c, snap, "tap a box for details")
     return page
 
 
@@ -259,6 +262,37 @@ def history(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], 
         points = [(s.ts, getattr(s, name)) for s in samples]
         _chart(c, 146 + i * (h + 20), h, label, unit, points, top, warn, bad, t0, t1)
     _footer(c, snap, "tap to go back")
+    return Page(c.image, [((0, 0, width, height), "overview")])
+
+
+def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float, int]], now: float) -> Page:
+    """Every disk, with how much it grew since monitoad started."""
+    c = Canvas(width, height)
+    _header(c, "Disks", snap.host.name, now)
+    y, step = 146, 138
+    room = max(1, int((c.h - y - 50) // step))
+    shown = snap.host.disks[:room]
+    for d in shown:
+        c.card(40, y, c.w - 80, step - 16)
+        col = level(d.pct)
+        c.text(62, y + 14, d.mount, 24, bold=True, max_w=c.w / 2)
+        c.text(c.w - 62, y + 14, f"{d.pct}%", 24, col, bold=True, right=True)
+        c.bar(62, y + 52, c.w - 124, d.pct / 100, col)
+        parts = [f"{size(d.used_kb * 1024)} of {size(d.size_kb * 1024)} used"]
+        if d.avail_kb is not None:
+            parts.append(f"{size(d.avail_kb * 1024)} free")
+        if d.device:
+            parts.append(f"{d.device} {d.fs}".strip())
+        since, used = start.get(d.mount, (now, d.used_kb))
+        change = (d.used_kb - used) * 1024
+        grew = "no change" if abs(change) < 2**20 else f"{'+' if change > 0 else '-'}{size(abs(change))}"
+        w = c.text(c.w - 62, y + 82, f"{grew} since {_when(since, now)}", 18, MUTE, right=True)
+        c.text(62, y + 82, "   ".join(parts), 18, MUTE, max_w=c.w - 144 - w)
+        y += step
+    if not shown:
+        c.text(62, y + 20, "no disks found", 20, MUTE)
+    more = len(snap.host.disks) - len(shown)
+    _footer(c, snap, f"and {more} more, tap to go back" if more else "tap to go back")
     return Page(c.image, [((0, 0, width, height), "overview")])
 
 

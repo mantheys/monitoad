@@ -73,6 +73,7 @@ class Monitor:
         self.cache: dict[tuple[str, str], tuple[float, probe.Response]] = {}
         self.watches: dict[str, Watch] = {}
         self.history: deque[Sample] = deque(maxlen=_HISTORY_S // cfg.interval)
+        self.disk_start: dict[str, tuple[float, int]] = {}  # mount: first time and used KB seen
         self.clock_offset = 0.0  # server time minus ours: old displays often have no working clock
         self.last = Snapshot(0, probe.Host(), [])
 
@@ -149,6 +150,8 @@ class Monitor:
         for s in services:
             s.watch = self.watches.setdefault(s.module.id, Watch(now))
             s.watch.update(s.reading.state == DOWN, now)
+        for d in host.disks:
+            self.disk_start.setdefault(d.mount, (now, d.used_kb))
         self.history.append(_sample(now, host))
         self.last = Snapshot(now, host, services)
         return self.last
