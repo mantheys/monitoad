@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -12,7 +13,7 @@ from unittest import mock
 
 from PIL import Image
 
-from monitoad import backups, collect, config, probe, touch
+from monitoad import backups, collect, config, night, probe, touch
 from monitoad.core import Monitor, Snapshot, problems
 from monitoad.modules import DOWN, UP, WARN
 from monitoad.ui import pages
@@ -325,6 +326,46 @@ class Backups(unittest.TestCase):
         self.assertEqual(len(problems(snap, T0 + 120)), 1)
 
 
+class Night(unittest.TestCase):
+    def at(self, hour, minute=0):
+        return time.mktime((2026, 1, 15, hour, minute, 0, 0, 0, -1))
+
+    def test_span(self):
+        over, inside = night.parse_span("23:00-07:00"), night.parse_span("13:30-14:00")
+        self.assertEqual([night.is_night(over, self.at(*t)) for t in ((22, 59), (23, 0), (3,), (7, 0))], [False, True, True, False])
+        self.assertEqual([night.is_night(inside, self.at(13, m)) for m in (29, 30)], [False, True])
+        for bad in ("23-7", "24:00-07:00", "07:00-07:00", ""):
+            with self.assertRaises(ValueError):
+                night.parse_span(bad)
+
+    def test_dims_wakes_and_restores(self):
+        with tempfile.TemporaryDirectory() as d:
+            dev = Path(d, "panel")
+            dev.mkdir()
+            level = dev / "brightness"
+            level.write_text("150\n")
+            (dev / "max_brightness").write_text("200\n")
+            self.assertEqual(night.find(d), dev)
+            dim = night.Dimmer(dev, night.parse_span("23:00-07:00"), 5)
+            dim.update(self.at(12))
+            self.assertFalse(dim.tap())  # by day a tap is a normal tap
+            dim.awake_until = 0
+            dim.update(self.at(23))
+            self.assertEqual(level.read_text(), "10")
+            self.assertTrue(dim.tap())
+            self.assertEqual(level.read_text().strip(), "150")
+            dim.update(self.at(23, 1))
+            self.assertFalse(dim.dim)  # still awake after the tap
+            dim.awake_until = 0
+            dim.update(self.at(23, 2))
+            self.assertEqual(level.read_text(), "10")
+            # Killed while dim: the next run must not take the dim level for the normal one.
+            night.Dimmer(dev, (0, 1), 5)
+            self.assertEqual(level.read_text(), "200")
+            dim.close()
+            self.assertEqual(level.read_text().strip(), "150")
+
+
 class Screen(unittest.TestCase):
     def test_tap_is_reported_once_per_touch(self):
         d = touch.TapDecoder((0, 1000), (0, 500))
@@ -379,7 +420,8 @@ class Config(unittest.TestCase):
         self.assertEqual(cfg.host, "dashboard@server.example")
 
     def test_rejects_mistakes(self):
-        for text in ("[server]\nhots='x'", "[server]\ninterval='20'", "[server]\nhost='-oProxyCommand=x'", "[x]\na=1"):
+        for text in ("[server]\nhots='x'", "[server]\ninterval='20'", "[server]\nhost='-oProxyCommand=x'", "[x]\na=1",
+                     "[display]\nnight='23-7'", "[display]\nnight_brightness=101", "[server]\nbackup_names={a=1}"):  # fmt: skip
             with self.assertRaises(config.ConfigError):
                 self.load(text)
 

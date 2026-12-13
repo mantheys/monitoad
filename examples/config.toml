@@ -7,11 +7,14 @@ interval = 20             # seconds between refreshes
 # ssh_options = ["-i", "/etc/monitoad/id_ed25519"]
 # scan_other_ports = true  # look for services on unusual ports, once per start
 # backup_timers = ["nas-backup.timer"]  # default: every systemd timer named like a backup
+# backup_names = { "nas-backup" = "photos and documents" }  # nicer names on the display
 
 [display]
 framebuffer = "/dev/fb0"
 take_console = false      # true: stop the text console drawing over the dashboard (needs root)
 touch_device = "auto"     # "auto", "none", or /dev/input/eventN
+# night = "23:00-07:00"   # dim the screen at night; a tap wakes it for a minute (needs root)
+# night_brightness = 5     # percent
 
 # One optional table per module: immich, paperless, syncthing.
 # [services.immich]

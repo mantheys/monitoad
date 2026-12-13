@@ -7,7 +7,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import backups
+from . import backups, night
 
 
 class ConfigError(Exception):
@@ -41,9 +41,12 @@ class Config:
     interval: int = 20
     scan_other_ports: bool = True
     backup_timers: list[str] = field(default_factory=list)  # empty: every timer named like a backup
+    backup_names: dict[str, str] = field(default_factory=dict)  # timer name: name on the display
     framebuffer: str = "/dev/fb0"
     take_console: bool = False
     touch_device: str = "auto"  # "auto", "none", or /dev/input/eventN
+    night: str = ""  # "23:00-07:00" dims the screen between these times
+    night_brightness: int = 5  # percent
     state_file: str = "~/.local/state/monitoad/services.json"
     services: dict[str, ServiceConfig] = field(default_factory=dict)
 
@@ -93,5 +96,14 @@ def load(path: str | None) -> Config:
     timers = cfg.backup_timers
     if not isinstance(timers, list) or not all(isinstance(t, str) and backups.TIMER.fullmatch(t) for t in timers):
         raise ConfigError('backup_timers must be a list of names such as "my-backup.timer"')
+    names = cfg.backup_names
+    if not isinstance(names, dict) or not all(isinstance(v, str) and v for v in names.values()):
+        raise ConfigError('backup_names must look like { "my-backup" = "a better name" }')
+    if not 0 <= cfg.night_brightness <= 100:
+        raise ConfigError("night_brightness must be 0 to 100")
+    try:
+        cfg.night and night.parse_span(cfg.night)
+    except ValueError as e:
+        raise ConfigError(f"night: {e}") from e
     cfg.services = {k: _build(ServiceConfig, v, f"services.{k}") for k, v in services.items()}
     return cfg

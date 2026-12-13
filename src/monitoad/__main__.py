@@ -9,7 +9,7 @@ import sys
 import threading
 import time
 
-from . import __version__, config, transport
+from . import __version__, config, night, transport
 from .core import Monitor
 from .ui import pages
 
@@ -58,6 +58,18 @@ class App:
                 return pages.detail(width, height, snap, s, self.mon.now())
         return pages.overview(width, height, snap, self.mon.now())
 
+    def dimmer(self) -> night.Dimmer | None:
+        if not self.cfg.night:
+            return None
+        try:
+            if dev := night.find():
+                return night.Dimmer(dev, night.parse_span(self.cfg.night), self.cfg.night_brightness)
+            reason = "no backlight found"
+        except (OSError, ValueError) as e:
+            reason = str(e)
+        print(f"no night dimming: {reason}", file=sys.stderr)
+        return None
+
     def run(self) -> None:
         from .display import Framebuffer
         from .touch import Touch, find
@@ -65,6 +77,7 @@ class App:
         fb = Framebuffer(self.cfg.framebuffer, self.cfg.take_console)
         dev = find() if self.cfg.touch_device == "auto" else self.cfg.touch_device
         touch = Touch(dev) if dev and dev != "none" else None
+        dimmer = self.dimmer()
         print(f"screen {fb.width}x{fb.height}, touch {dev or 'not found'}", file=sys.stderr)
         signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
         threading.Thread(target=self.fetch_forever, daemon=True).start()
@@ -75,12 +88,16 @@ class App:
                 fb.show(page.image)
                 minute = int(self.mon.now() // 60)
                 while not self.changed.is_set() and int(self.mon.now() // 60) == minute:
+                    if dimmer and self.ready:  # before that our clock may be wrong
+                        dimmer.update(self.mon.now())
                     if touch is None:
                         self.changed.wait(1)
                         continue
                     if not select.select([touch.fd], [], [], 0.5)[0]:
                         continue
                     for x, y in touch.taps():
+                        if dimmer and dimmer.tap():
+                            continue  # this tap only woke the screen
                         target = page.hit(x * fb.width, y * fb.height)
                         if self.verbose:
                             print(f"tap {x * fb.width:.0f},{y * fb.height:.0f} -> {target}", file=sys.stderr, flush=True)
@@ -88,6 +105,8 @@ class App:
                             self.page_id = target
                             self.changed.set()
         finally:
+            if dimmer:
+                dimmer.close()
             fb.close()
 
 

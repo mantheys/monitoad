@@ -163,6 +163,8 @@ class Monitor:
             offset = host.time - time.time()
             # The server reports whole seconds, so ignore small differences.
             self.clock_offset = offset if abs(offset) > 5 else 0.0
+        for b in host.backups or []:
+            b.name = self.cfg.backup_names.get(b.name, b.name)
         now = self.now()
         for s in services:
             s.watch = self.watches.setdefault(s.module.id, Watch(now))
