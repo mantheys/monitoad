@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .modules import DOWN, Module, Reading
 # Ports that are never one of our web services; an HTTP request would only fill their logs.
 _NOT_HTTP = {21, 22, 23, 25, 53, 110, 139, 143, 445, 465, 587, 993, 995, 1883, 2049, 3306, 5432, 6379, 22000, 27017}
 _MAX_SCAN = 40
+_HISTORY_S = 6 * 3600
 
 
 @dataclass
@@ -21,6 +23,36 @@ class Service:
     module: Module
     url: str | None
     reading: Reading = field(default_factory=lambda: Reading(DOWN, "waiting"))
+    seconds: float | None = None  # time of the slowest answer in the last refresh
+    watch: Watch | None = None
+
+
+@dataclass
+class Watch:
+    """What this run has seen of one service. It starts again when monitoad restarts."""
+
+    since: float
+    outages: int = 0
+    down_since: float | None = None
+    last: tuple[float, float] | None = None  # start and end of the last finished outage
+
+    def update(self, down: bool, now: float) -> None:
+        if down and self.down_since is None:
+            self.down_since = now
+            self.outages += 1
+        elif not down and self.down_since is not None:
+            self.last = (self.down_since, now)
+            self.down_since = None
+
+
+@dataclass
+class Sample:
+    """One refresh in the history; the values are None when the server did not answer."""
+
+    ts: float
+    cpu: float | None = None  # load per core, percent
+    mem: float | None = None  # percent
+    temp: float | None = None  # degrees C
 
 
 @dataclass
@@ -37,6 +69,8 @@ class Monitor:
         self.mods = [m for m in modules.ALL if cfg.service(m.id).enabled]
         self.found: dict[str, str] = {m.id: u for m in self.mods if (u := cfg.service(m.id).url)}
         self.scanned = False
+        self.watches: dict[str, Watch] = {}
+        self.history: deque[Sample] = deque(maxlen=_HISTORY_S // cfg.interval)
         self.clock_offset = 0.0  # server time minus ours: old displays often have no working clock
         self.last = Snapshot(0, probe.Host(), [])
 
@@ -71,7 +105,7 @@ class Monitor:
             script.http(f"{m.id} {p}", f"http://{ports[p]}:{p}", m.signature, max_time=2)
         sections = script.split(transport.run(self.cfg, script.text(), 15 + 2 * len(pairs)))
         for m, p in pairs:
-            r = probe.parse_response(sections.get(f"http {m.id} {p}", ""))
+            r = script.response(sections, f"{m.id} {p}")
             if m.id not in self.found and m.matches(r):
                 self.found[m.id] = f"http://{ports[p]}:{p}"
 
@@ -110,13 +144,16 @@ class Monitor:
             out = transport.run(self.cfg, script.text(), 15 + 4 * script.n_http)
         except transport.TransportError as e:
             self.last.error = str(e)
+            self.history.append(Sample(self.now()))
             return self.last
         sections = script.split(out)
 
         services = []
         for m, url, reqs, has_key in active:
-            rs = {n: probe.parse_response(sections.get(f"http {m.id} {n}", "")) for n in reqs}
-            services.append(Service(m, url, _read(m, rs, has_key)))
+            rs = {n: script.response(sections, f"{m.id} {n}") for n in reqs}
+            s = Service(m, url, _read(m, rs, has_key))
+            s.seconds = max((r.seconds for r in rs.values() if r.seconds is not None), default=None)
+            services.append(s)
         for m in self.mods:
             if m.id not in self.found and self.cfg.service(m.id).expect:
                 services.append(Service(m, None, Reading(DOWN, "not found")))
@@ -125,11 +162,25 @@ class Monitor:
             offset = host.time - time.time()
             # The server reports whole seconds, so ignore small differences.
             self.clock_offset = offset if abs(offset) > 5 else 0.0
-        self.last = Snapshot(self.now(), host, services)
+        now = self.now()
+        for s in services:
+            s.watch = self.watches.setdefault(s.module.id, Watch(now))
+            s.watch.update(s.reading.state == DOWN, now)
+        self.history.append(_sample(now, host))
+        self.last = Snapshot(now, host, services)
         return self.last
 
     def now(self) -> float:
         return time.time() + self.clock_offset
+
+
+def _sample(ts: float, h: probe.Host) -> Sample:
+    return Sample(
+        ts,
+        100 * h.load[0] / h.nproc if h.load else None,
+        100 * (1 - h.mem_available_kb / h.mem_total_kb) if h.mem_total_kb else None,
+        h.temp_c,
+    )
 
 
 def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:

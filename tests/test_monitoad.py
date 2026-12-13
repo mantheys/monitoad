@@ -115,6 +115,19 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((syncthing.state, syncthing.summary), (UP, "in sync"))
         self.assertIn("1 of 2", [r.value for r in syncthing.rows])
 
+    def test_outage_and_answer_time_are_recorded(self):
+        mon = self.monitor()
+        first = mon.refresh().services[0]
+        self.assertGreater(first.seconds, 0)
+        self.assertEqual(first.watch.outages, 0)
+        url, mon.found["immich"] = mon.found["immich"], "http://127.0.0.1:1"
+        self.assertIsNone(mon.refresh().services[0].seconds)
+        self.assertIsNotNone(first.watch.down_since)
+        mon.found["immich"] = url
+        mon.refresh()
+        self.assertEqual((first.watch.outages, first.watch.down_since), (1, None))
+        self.assertEqual(len(mon.history), 3)
+
     def test_wrong_display_clock_is_corrected(self):
         mon = self.monitor()
         with mock.patch("monitoad.core.time.time", lambda: 1000.0):
@@ -175,9 +188,17 @@ class Screen(unittest.TestCase):
         snap = Snapshot(1, probe.Host(), [Service(m, None, Reading(UP)) for m in ALL])
         page = pages.overview(800, 480, snap, 1)
         self.assertEqual(page.image.size, (800, 480))
-        (x0, y0, x1, y1), target = page.targets[1]
+        (x0, y0, x1, y1), target = page.targets[2]
         self.assertEqual(page.hit((x0 + x1) / 2, (y0 + y1) / 2), "paperless")
         self.assertEqual(target, "paperless")
+        self.assertEqual(page.hit(100, 120), "history")
+
+    def test_history_with_gaps_or_nothing(self):
+        from monitoad.core import Sample, Snapshot
+
+        snap = Snapshot(1, probe.Host(), [])
+        for samples in ([], [Sample(100.0)], [Sample(100.0, 5, 5, None), Sample(120.0), Sample(140.0, 900, 5, 50)]):
+            self.assertEqual(pages.history(1024, 768, snap, samples, 200.0).image.size, (1024, 768))
 
     def test_padded_stride(self):
         data = Image.new("RGB", (10, 2), (1, 2, 3)).tobytes("raw", "BGRX", 64)

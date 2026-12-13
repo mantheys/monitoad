@@ -55,6 +55,7 @@ class Response:
     status: int = 0  # 0: no answer
     headers: dict[str, str] = field(default_factory=dict)
     body: str = ""
+    seconds: float | None = None  # how long the service took to answer
 
     @property
     def ok(self) -> bool:
@@ -126,7 +127,8 @@ class Script:
         # -q ignores ~/.curlrc; -K - keeps headers (API keys) out of argv.
         self._parts.append(
             f"mark 'http {name}'\n"
-            f"curl -q -s -i --noproxy '*' --connect-timeout 2 --max-time {max_time} -K - "
+            f"curl -q -s -i --noproxy '*' --connect-timeout 2 --max-time {max_time} "
+            f"-w '\\n%%{self.token} %{{time_total}}\\n' -K - "
             f"<<'{self.token}' 2>/dev/null | head -c {MAX_BODY}\n" + "\n".join(conf) + f"\n{self.token}\n"
         )
         self.n_http += 1
@@ -140,6 +142,14 @@ class Script:
             name, _, body = chunk.partition("\n")
             out[name] = body
         return out
+
+
+    def response(self, sections: dict[str, str], name: str) -> Response:
+        raw, _, seconds = sections.get(f"http {name}", "").partition(f"\n%{self.token} ")
+        r = parse_response(raw)
+        if r.status and re.fullmatch(r"[0-9.]+", seconds.strip()):
+            r.seconds = float(seconds)
+        return r
 
 
 def parse_response(raw: str) -> Response:

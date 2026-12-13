@@ -47,6 +47,8 @@ class App:
         snap = self.mon.last
         if not self.ready:
             return pages.message(width, height, "Connecting to server", self.problem)
+        if self.page_id == "history":
+            return pages.history(width, height, snap, self.mon.history, self.mon.now())
         for s in snap.services:
             if s.module.id == self.page_id:
                 has_key = self.cfg.service(s.module.id).api_key_file is not None
@@ -101,7 +103,7 @@ def main() -> int:
     sub.add_parser("detect", help="print the services found, then exit")
     png = sub.add_parser("png", help="draw one page to a PNG file")
     png.add_argument("file")
-    png.add_argument("--page", default="overview", help="overview or a module id")
+    png.add_argument("--page", default="overview", help="overview, history or a module id")
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:

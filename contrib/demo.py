@@ -1,10 +1,11 @@
 """Draw the README pictures from made-up data: PYTHONPATH=src python3 contrib/demo.py docs"""
 
+import math
 import sys
 import time
 
 from monitoad import probe
-from monitoad.core import Service, Snapshot
+from monitoad.core import Sample, Service, Snapshot, Watch
 from monitoad.modules import ALL, Response
 from monitoad.ui import pages
 
@@ -41,7 +42,16 @@ host = probe.Host(
     mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
     disks=[probe.Disk("/", 244140625, 92773437, 38), probe.Disk("/srv/media", 1953125000, 1425781250, 73)],
 )  # fmt: skip
-snap = Snapshot(NOW, host, [Service(m, None, m.read(ANSWERS[m.id], True)) for m in ALL])
+snap = Snapshot(NOW, host, [
+    Service(m, f"http://127.0.0.1:{m.default_ports[0]}", m.read(ANSWERS[m.id], True), 0.024, Watch(NOW - 86400)) for m in ALL
+])  # fmt: skip
 out = sys.argv[1]
 pages.overview(1024, 768, snap, NOW).image.save(f"{out}/overview.png")
 pages.detail(1024, 768, snap, snap.services[0], True, NOW).image.save(f"{out}/detail.png")
+
+samples = [
+    Sample(NOW - 60 * i, 12 + 9 * math.sin(i / 25) + (45 if 120 < i < 150 else 0), 31 + i / 60, 46 + 4 * math.sin(i / 25))
+    for i in range(360, -1, -1)
+]
+samples[200:212] = [Sample(s.ts) for s in samples[200:212]]
+pages.history(1024, 768, snap, samples, NOW).image.save(f"{out}/history.png")

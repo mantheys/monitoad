@@ -8,18 +8,20 @@ from __future__ import annotations
 
 import os
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-from ..core import Service, Snapshot
+from ..core import Sample, Service, Snapshot
 from ..fmt import duration, size
-from ..modules import DOWN, UP, WARN
+from ..modules import DOWN, UP, WARN, Row
 
 BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
 TXT, MUTE = (233, 237, 243), (140, 150, 165)
 GREEN, AMBER, RED = (80, 200, 130), (240, 190, 70), (240, 100, 100)
+BLUE = (80, 160, 255)
 STATE_COLOR = {UP: GREEN, WARN: AMBER, DOWN: RED}
 
 _FONT_DIRS = (
@@ -154,6 +156,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     up = snap.host.uptime_s
     _header(c, snap.host.name, f"up {duration(up)}" if up is not None else "", now)
     _metrics(c, snap)
+    page.targets.append((c.px((40, 146, c.w - 40, 336)), "history"))
 
     top, gap = 356, 20
     ch = c.h - top - 60
@@ -193,6 +196,72 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     return page
 
 
+def _when(ts: float, now: float) -> str:
+    t = time.localtime(ts)
+    same_day = t[:3] == time.localtime(now)[:3]
+    return time.strftime("%H:%M" if same_day else "%d %b %H:%M", t)
+
+
+def _watch_rows(s: Service, now: float) -> list[Row]:
+    """Rows every service gets, with or without an API key."""
+    rows = []
+    if s.seconds is not None:
+        slow = s.seconds >= 1
+        rows.append(Row("Answers in", f"{s.seconds * 1000:.0f} ms", WARN if slow else ""))
+    if s.url:
+        rows.append(Row("Address on server", s.url.partition("//")[2]))
+    if w := s.watch:
+        if w.down_since is not None:
+            rows.append(Row("Down since", f"{_when(w.down_since, now)} ({duration(now - w.down_since)})", DOWN))
+        elif w.last:
+            rows.append(Row("Last outage", f"{_when(w.last[0], now)} for {duration(w.last[1] - w.last[0])}", WARN))
+        rows.append(Row(f"Outages since {_when(w.since, now)}", str(w.outages) if w.outages else "none"))
+    return rows
+
+
+def _chart(c: Canvas, y: float, h: float, label: str, unit: str, points: list[tuple[float, float | None]],
+           top: float, warn: float, bad: float, t0: float, t1: float) -> None:  # fmt: skip
+    c.card(40, y, c.w - 80, h)
+    values = [v for _, v in points if v is not None]
+    c.text(62, y + 16, label, 20, MUTE)
+    if not values:
+        c.text(62, y + 46, "--", 36, bold=True)
+        return
+    last = points[-1][1]
+    now = "--" if last is None else f"{last:.0f}{unit}"
+    c.text(62, y + 44, now, 36, MUTE if last is None else level(last, warn, bad), bold=True)
+    c.text(62, y + h - 38, f"max {max(values):.0f}{unit}", 18, MUTE)
+    x0, x1, y0, y1 = 240, c.w - 62, y + 18, y + h - 18
+    top = max(top, max(values))
+    for f in (0, 0.5, 1):
+        gy = y1 - f * (y1 - y0)
+        c.d.line(c.px((x0, gy, x1, gy)), fill=LINE, width=1)
+    line: list[tuple[float, float]] = []
+    for ts, v in [*points, (t1, None)]:
+        if v is not None:
+            px = x0 + (x1 - x0) * (ts - t0) / (t1 - t0)
+            line.append((px * c.s, (y1 - (y1 - y0) * max(0.0, v) / top) * c.s))
+            continue
+        if len(line) > 1:  # a missing value breaks the line instead of hiding the gap
+            c.d.line(line, fill=BLUE, width=max(2, round(3 * c.s)))
+        line = []
+
+
+def history(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float) -> Page:
+    c = Canvas(width, height)
+    samples = list(samples)
+    t1 = samples[-1].ts if samples else now
+    t0 = min(samples[0].ts, t1 - 600) if samples else now - 600
+    _header(c, "History", f"{snap.host.name}, {_when(t0, now)} to {_when(t1, now)}", now)
+    h = (c.h - 146 - 60 - 40) / 3
+    charts = (("CPU LOAD", "%", "cpu", 100, 70, 88), ("MEMORY", "%", "mem", 100, 70, 88), ("CPU TEMP", "°C", "temp", 90, 65, 80))
+    for i, (label, unit, name, top, warn, bad) in enumerate(charts):
+        points = [(s.ts, getattr(s, name)) for s in samples]
+        _chart(c, 146 + i * (h + 20), h, label, unit, points, top, warn, bad, t0, t1)
+    _footer(c, snap, "tap to go back")
+    return Page(c.image, [((0, 0, width, height), "overview")])
+
+
 def detail(width: int, height: int, snap: Snapshot, s: Service, has_key: bool, now: float) -> Page:
     c = Canvas(width, height)
     _header(c, s.module.name, snap.host.name, now)
@@ -204,7 +273,7 @@ def detail(width: int, height: int, snap: Snapshot, s: Service, has_key: bool, n
         c.text(c.w - 68, 176, s.reading.summary, 24, right=True, max_w=c.w / 2)
     y = 232
     limit = c.h - 60 - 56
-    for row in s.reading.rows:
+    for row in s.reading.rows + _watch_rows(s, now):
         if y > limit:
             break
         c.text(68, y, row.label, 22, MUTE)

@@ -5,7 +5,8 @@ Point it at a server over SSH. It finds the services running there and shows the
 
 ![Overview page with sample data](docs/overview.png)
 
-*Sample data. [Detail page](docs/detail.png).*
+*Sample data. Tap a service for its [detail page](docs/detail.png), or the top row for
+[history graphs](docs/history.png).*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
 Paperless-ngx and Syncthing. The numbers that need an API key are only tested against fake
@@ -26,7 +27,7 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 - It knows three services so far. If you have a browser on the display,
   [Homepage](https://github.com/gethomepage/homepage) supports far more.
-- It keeps no history and sends no alerts. Use [Beszel](https://github.com/henrygd/beszel) for that.
+- It sends no alerts, and its history covers only the last six hours, in memory. Use [Beszel](https://github.com/henrygd/beszel) for that.
 - It shows one server, on 32-bit landscape framebuffers only.
 - It finds plain HTTP services. For one that is only reachable through HTTPS, set its `url`.
 
@@ -45,6 +46,7 @@ For a remote server, copy [examples/config.toml](examples/config.toml) to
 `~/.config/monitoad/config.toml` and set `host`. SSH must already work without a
 prompt, and the host key must already be known: connect once by hand first.
 
+To try changes on a display while you work, use [contrib/push.sh](contrib/push.sh).
 Service files for systemd and OpenRC are in [contrib/](contrib/).
 
 ## API keys
