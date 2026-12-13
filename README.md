@@ -9,8 +9,8 @@ Point it at a server over SSH. It finds the services running there and shows the
 [history graphs](docs/history.png).*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
-Paperless-ngx and Syncthing. Counts with an API key are confirmed for Immich only; the other
-two are tested against fake servers. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
+Paperless-ngx and Syncthing. Counts with an API key are confirmed for Immich and Paperless-ngx;
+Syncthing's are tested against a fake server. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
 Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 ## What it does

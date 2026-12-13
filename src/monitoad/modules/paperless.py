@@ -21,7 +21,7 @@ class Paperless(Module):
         return {
             "login": self.signature,
             "stats": Request("/api/statistics/", auth),
-            "status": Request("/api/status/", auth),  # needs the system status permission
+            "status": Request("/api/status/", auth, every=300),  # it pings the workers, about a second
         }
 
     def read(self, r, has_key):

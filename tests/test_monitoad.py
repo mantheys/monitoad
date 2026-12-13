@@ -128,6 +128,15 @@ class EndToEnd(unittest.TestCase):
         self.assertEqual((first.watch.outages, first.watch.down_since), (1, None))
         self.assertEqual(len(mon.history), 3)
 
+    def test_costly_answers_are_reused_but_do_not_hide_an_outage(self):
+        mon = self.monitor(key=True)
+        mon.refresh()
+        changed = {**IMMICH, "/api/server/statistics": (True, {}, {"photos": 1, "videos": 1})}
+        self.servers["immich"].routes = changed
+        self.assertEqual(mon.refresh().services[0].reading.summary, "1,234 items")
+        mon.found["immich"] = "http://127.0.0.1:1"
+        self.assertEqual(mon.refresh().services[0].reading.state, DOWN)
+
     def test_wrong_display_clock_is_corrected(self):
         mon = self.monitor()
         with mock.patch("monitoad.core.time.time", lambda: 1000.0):

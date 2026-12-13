@@ -35,5 +35,6 @@ class Example(Module):
 - Only GET requests, and only ones that change nothing.
 - `Response.obj()` returns `{}` for errors and non-JSON, so read fields with `.get()`.
 - A service that does not answer at all is shown as down without calling `read()`.
+- Give slow or expensive requests `every=300`, so a good answer is reused for five minutes.
 - Show no personal data: counts, not names, titles or file paths.
 - Add fake answers for the service to `tests/test_monitoad.py`.

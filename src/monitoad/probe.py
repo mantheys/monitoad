@@ -48,6 +48,7 @@ _URL = re.compile(r"^https?://[A-Za-z0-9._\-\[\]:]+(/[A-Za-z0-9._~/\-?=&%]*)?$")
 class Request:
     path: str
     headers: dict[str, str] = field(default_factory=dict)
+    every: int = 0  # seconds to reuse a good answer, for requests that cost the service work
 
 
 @dataclass

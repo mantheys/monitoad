@@ -19,7 +19,7 @@ class Immich(Module):
         if key:
             auth = {"x-api-key": key}
             # Needs an admin user's key with server.statistics and server.storage only.
-            reqs["stats"] = Request("/api/server/statistics", auth)
+            reqs["stats"] = Request("/api/server/statistics", auth, every=300)
             reqs["storage"] = Request("/api/server/storage", auth)
         return reqs
 

@@ -23,7 +23,7 @@ class Service:
     module: Module
     url: str | None
     reading: Reading = field(default_factory=lambda: Reading(DOWN, "waiting"))
-    seconds: float | None = None  # time of the slowest answer in the last refresh
+    seconds: float | None = None  # how long the signature request took in the last refresh
     watch: Watch | None = None
 
 
@@ -69,6 +69,7 @@ class Monitor:
         self.mods = [m for m in modules.ALL if cfg.service(m.id).enabled]
         self.found: dict[str, str] = {m.id: u for m in self.mods if (u := cfg.service(m.id).url)}
         self.scanned = False
+        self.cache: dict[tuple[str, str], tuple[float, probe.Response]] = {}
         self.watches: dict[str, Watch] = {}
         self.history: deque[Sample] = deque(maxlen=_HISTORY_S // cfg.interval)
         self.clock_offset = 0.0  # server time minus ours: old displays often have no working clock
@@ -137,9 +138,14 @@ class Monitor:
             if url := self.found.get(m.id):
                 key = self.cfg.service(m.id).api_key()
                 reqs = m.requests(key)
+                kept = {}
                 for name, req in reqs.items():
-                    script.http(f"{m.id} {name}", url, req)
-                active.append((m, url, reqs, key is not None))
+                    when, r = self.cache.get((m.id, name), (0.0, None))
+                    if r and time.monotonic() - when < req.every:
+                        kept[name] = r
+                    else:
+                        script.http(f"{m.id} {name}", url, req)
+                active.append((m, url, reqs, kept, key is not None))
         try:
             out = transport.run(self.cfg, script.text(), 15 + 4 * script.n_http)
         except transport.TransportError as e:
@@ -149,10 +155,17 @@ class Monitor:
         sections = script.split(out)
 
         services = []
-        for m, url, reqs, has_key in active:
-            rs = {n: script.response(sections, f"{m.id} {n}") for n in reqs}
-            s = Service(m, url, _read(m, rs, has_key))
-            s.seconds = max((r.seconds for r in rs.values() if r.seconds is not None), default=None)
+        for m, url, reqs, kept, has_key in active:
+            live = {n: script.response(sections, f"{m.id} {n}") for n in reqs if n not in kept}
+            for n, r in live.items():
+                if r.ok and reqs[n].every:
+                    self.cache[m.id, n] = (time.monotonic(), r)
+            if all(r.status == 0 for r in live.values()):
+                reading = Reading(DOWN, "no answer")
+            else:
+                reading = _read(m, live | kept, has_key)
+            s = Service(m, url, reading)
+            s.seconds = next((r.seconds for n, r in live.items() if reqs[n] == m.signature), None)
             services.append(s)
         for m in self.mods:
             if m.id not in self.found and self.cfg.service(m.id).expect:
@@ -184,8 +197,6 @@ def _sample(ts: float, h: probe.Host) -> Sample:
 
 
 def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:
-    if all(r.status == 0 for r in rs.values()):
-        return Reading(DOWN, "no answer")
     try:
         return m.read(rs, has_key)
     except (TypeError, ValueError, KeyError, AttributeError) as e:
