@@ -23,7 +23,7 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
   ran. One that failed, was skipped or is overdue turns the top of the screen red.
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
   `/dev/input`. It uses Python and Pillow, and about 30 MB of memory.
-- **Dims at night**, at fixed times or from sunset to sunrise, if the screen has a backlight Linux can control. A tap wakes it.
+- **Dims in two steps**, evening and night, at fixed times or following the sun, if the screen has a backlight Linux can control. A tap wakes it.
 - **Is modular.** One service is one Python file of about 50 lines. See
   [docs/MODULES.md](docs/MODULES.md).
 

@@ -374,7 +374,7 @@ class Night(unittest.TestCase):
             level.write_text("150\n")
             (dev / "max_brightness").write_text("200\n")
             self.assertEqual(night.find(d), dev)
-            dim = night.Dimmer(dev, night.Span("23:00-07:00", []), 5)
+            dim = night.Dimmer(dev, [(night.Span("23:00-07:00", []), 5)])
             dim.update(self.at(12))
             self.assertFalse(dim.tap())  # by day a tap is a normal tap
             dim.awake_until = 0
@@ -383,15 +383,33 @@ class Night(unittest.TestCase):
             self.assertTrue(dim.tap())
             self.assertEqual(level.read_text().strip(), "150")
             dim.update(self.at(23, 1))
-            self.assertFalse(dim.dim)  # still awake after the tap
+            self.assertIsNone(dim.step)  # still awake after the tap
             dim.awake_until = 0
             dim.update(self.at(23, 2))
             self.assertEqual(level.read_text(), "10")
             # Killed while dim: the next run must not take the dim level for the normal one.
-            night.Dimmer(dev, night.Span("00:00-00:01", []), 5)
+            night.Dimmer(dev, [(night.Span("00:00-00:01", []), 5)])
             self.assertEqual(level.read_text(), "200")
             dim.close()
             self.assertEqual(level.read_text().strip(), "150")
+
+    def test_evening_then_night(self):
+        with tempfile.TemporaryDirectory() as d:
+            level = Path(d, "brightness")
+            level.write_text("190")
+            Path(d, "max_brightness").write_text("200")
+            steps = [(night.Span("23:00-07:00", []), 5), (night.Span("18:00-08:30", []), 30)]
+            dim = night.Dimmer(Path(d), steps)
+            for (hour, minute), want in (((17, 0), 190), ((18, 0), 60), ((23, 0), 10), ((7, 0), 60), ((8, 30), 190)):
+                dim.update(self.at(hour, minute))
+                self.assertEqual(int(level.read_text()), want, hour)
+            dim.update(self.at(19))
+            self.assertFalse(dim.tap())  # readable at 30 percent, so the tap also opens what was tapped
+            self.assertEqual(int(level.read_text()), 190)
+            level.write_text("40")  # turned down by hand: the evening step must not brighten it
+            dim.awake_until = 0
+            dim.update(self.at(19))
+            self.assertEqual(int(level.read_text()), 40)
 
 
 class Screen(unittest.TestCase):

@@ -13,10 +13,12 @@ interval = 20             # seconds between refreshes
 framebuffer = "/dev/fb0"
 take_console = false      # true: stop the text console drawing over the dashboard (needs root)
 touch_device = "auto"     # "auto", "none", or /dev/input/eventN
-# night = "23:00-07:00"   # dim the screen at night; a tap wakes it for a minute (needs root)
-# night = "sunset-sunrise"  # needs a location; a rough one is enough, 0.1 degree is under a minute
-# location = [51.5, -0.1]  # latitude, longitude
-# night_brightness = 5     # percent
+# Dim the screen (needs root). A tap brings normal brightness back for a minute.
+# night = "23:00-07:00"
+# night_brightness = 5      # percent
+# evening = "sunset-sunrise"  # a lighter step; night wins where both apply
+# evening_brightness = 30
+# location = [51.5, -0.1]   # latitude, longitude, for sunset and sunrise; a rough one is enough
 
 # One optional table per module: immich, paperless, syncthing.
 # [services.immich]

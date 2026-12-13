@@ -46,10 +46,16 @@ class Config:
     take_console: bool = False
     touch_device: str = "auto"  # "auto", "none", or /dev/input/eventN
     night: str = ""  # "23:00-07:00" or "sunset-sunrise" dims the screen between these times
+    evening: str = ""  # the same for a lighter step; `night` wins where both apply
+    evening_brightness: int = 30
     location: list[float] = field(default_factory=list)  # [latitude, longitude], for sunset and sunrise
     night_brightness: int = 5  # percent
     state_file: str = "~/.local/state/monitoad/services.json"
     services: dict[str, ServiceConfig] = field(default_factory=dict)
+
+    def dim_steps(self) -> list[tuple[night.Span, int]]:
+        steps = ((self.night, self.night_brightness), (self.evening, self.evening_brightness))
+        return [(night.Span(text, self.location), percent) for text, percent in steps if text]
 
     def service(self, module_id: str) -> ServiceConfig:
         return self.services.get(module_id) or ServiceConfig()
@@ -100,8 +106,8 @@ def load(path: str | None) -> Config:
     names = cfg.backup_names
     if not isinstance(names, dict) or not all(isinstance(v, str) and v for v in names.values()):
         raise ConfigError('backup_names must look like { "my-backup" = "a better name" }')
-    if not 0 <= cfg.night_brightness <= 100:
-        raise ConfigError("night_brightness must be 0 to 100")
+    if not (0 <= cfg.night_brightness <= 100 and 0 <= cfg.evening_brightness <= 100):
+        raise ConfigError("night_brightness and evening_brightness must be 0 to 100")
     place = cfg.location
     if place and not (
         isinstance(place, list) and len(place) == 2 and all(type(v) in (int, float) for v in place)
@@ -109,8 +115,8 @@ def load(path: str | None) -> Config:
     ):  # fmt: skip
         raise ConfigError("location must be [latitude, longitude] in degrees, north and east positive")
     try:
-        cfg.night and night.Span(cfg.night, place)
+        cfg.dim_steps()
     except ValueError as e:
-        raise ConfigError(f"night: {e}") from e
+        raise ConfigError(f"night or evening: {e}") from e
     cfg.services = {k: _build(ServiceConfig, v, f"services.{k}") for k, v in services.items()}
     return cfg

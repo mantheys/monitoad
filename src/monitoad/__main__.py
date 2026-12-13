@@ -59,11 +59,12 @@ class App:
         return pages.overview(width, height, snap, self.mon.now())
 
     def dimmer(self) -> night.Dimmer | None:
-        if not self.cfg.night:
+        steps = self.cfg.dim_steps()
+        if not steps:
             return None
         try:
             if dev := night.find():
-                return night.Dimmer(dev, night.Span(self.cfg.night, self.cfg.location), self.cfg.night_brightness)
+                return night.Dimmer(dev, steps)
             reason = "no backlight found"
         except (OSError, ValueError) as e:
             reason = str(e)

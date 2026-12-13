@@ -8,6 +8,7 @@ import time
 from pathlib import Path
 
 WAKE_S = 60
+_READABLE = 0.15  # of the normal level; a tap on a darker screen only wakes it
 _CLOCK = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 
 
@@ -60,35 +61,39 @@ def find(root: str = "/sys/class/backlight") -> Path | None:
 
 
 class Dimmer:
-    def __init__(self, device: Path, span: Span, percent: int) -> None:
+    """`steps` are (span, percent); the first span that contains the time wins."""
+
+    def __init__(self, device: Path, steps: list[tuple[Span, int]]) -> None:
         self.file = device / "brightness"
-        self.span = span
         top = int((device / "max_brightness").read_text())
-        self.low = round(top * percent / 100)
+        self.steps = [(span, round(top * percent / 100)) for span, percent in steps]
         self.day = int(self.file.read_text())
-        if self.day <= self.low:  # left dim by a run that was killed
+        levels = [level for _, level in self.steps]
+        if self.day in levels or self.day <= min(levels):  # left dim by a run that was killed
             self.day = top
         self.file.write_text(str(self.day))  # fails here, at the start, when we may not write
-        self.dim = False
+        self.step: int | None = None  # None: normal brightness
         self.awake_until = 0.0
 
     def tap(self) -> bool:
-        """Keep the screen awake. True if it was dim, so this tap should do nothing else."""
+        """Back to normal for a while. True if the screen was too dark to aim, so this tap should do nothing else."""
         self.awake_until = time.monotonic() + WAKE_S
-        was_dim = self.dim
-        self._set(False)
-        return was_dim
+        was_dark = self.step is not None and self.steps[self.step][1] < _READABLE * self.day
+        self._set(None)
+        return was_dark
 
     def update(self, now: float) -> None:
-        self._set(self.span.contains(now) and time.monotonic() >= self.awake_until)
+        if time.monotonic() >= self.awake_until:
+            self._set(next((i for i, (span, _) in enumerate(self.steps) if span.contains(now)), None))
 
-    def _set(self, dim: bool) -> None:
-        if dim == self.dim:
+    def _set(self, step: int | None) -> None:
+        if step == self.step:
             return
-        if dim:  # remember the level, which other programs or buttons may have changed
-            self.day = max(int(self.file.read_text()), self.low)
-        self.file.write_text(str(self.low if dim else self.day))
-        self.dim = dim
+        if self.step is None:  # remember the level, which other programs or buttons may have changed
+            self.day = int(self.file.read_text())
+        level = self.day if step is None else min(self.day, self.steps[step][1])
+        self.file.write_text(str(level))
+        self.step = step
 
     def close(self) -> None:
-        self._set(False)
+        self._set(None)
