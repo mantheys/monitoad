@@ -339,7 +339,8 @@ def backups(width: int, height: int, snap: Snapshot, now: float) -> Page:
         c.text(62, y + 84, "   ".join(parts), 18, TXT, max_w=c.w - 150 - w)
         y += step
     if not jobs:
-        c.text(62, y + 20, "no backup timers found", 20, MUTE)
+        old = snap.host.backups is None
+        c.text(62, y + 20, "update monitoad-collect on the server to see backups" if old else "no backup timers found", 20, MUTE)
     more = len(jobs) - room
     _footer(c, snap, f"and {more} more, tap to go back" if more > 0 else "tap to go back")
     return Page(c.image, [((0, 0, width, height), "overview")])
