@@ -63,7 +63,7 @@ class App:
             return None
         try:
             if dev := night.find():
-                return night.Dimmer(dev, night.parse_span(self.cfg.night), self.cfg.night_brightness)
+                return night.Dimmer(dev, night.Span(self.cfg.night, self.cfg.location), self.cfg.night_brightness)
             reason = "no backlight found"
         except (OSError, ValueError) as e:
             reason = str(e)

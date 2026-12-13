@@ -1,5 +1,6 @@
 """Run with: PYTHONPATH=src python3 -m unittest discover tests"""
 
+import contextlib
 import json
 import os
 import subprocess
@@ -331,12 +332,39 @@ class Night(unittest.TestCase):
         return time.mktime((2026, 1, 15, hour, minute, 0, 0, 0, -1))
 
     def test_span(self):
-        over, inside = night.parse_span("23:00-07:00"), night.parse_span("13:30-14:00")
-        self.assertEqual([night.is_night(over, self.at(*t)) for t in ((22, 59), (23, 0), (3,), (7, 0))], [False, True, True, False])
-        self.assertEqual([night.is_night(inside, self.at(13, m)) for m in (29, 30)], [False, True])
-        for bad in ("23-7", "24:00-07:00", "07:00-07:00", ""):
+        over, inside = night.Span("23:00-07:00", []), night.Span("13:30-14:00", [])
+        self.assertEqual([over.contains(self.at(*t)) for t in ((22, 59), (23, 0), (3,), (7, 0))], [False, True, True, False])
+        self.assertEqual([inside.contains(self.at(13, m)) for m in (29, 30)], [False, True])
+        for bad in ("23-7", "24:00-07:00", "07:00-07:00", "", "sunset", "dusk-07:00"):
             with self.assertRaises(ValueError):
-                night.parse_span(bad)
+                night.Span(bad, [1, 1])
+        with self.assertRaises(ValueError):
+            night.Span("sunset-07:00", [])
+
+    @contextlib.contextmanager
+    def zone(self, name):
+        with mock.patch.dict(os.environ, {"TZ": name}):
+            time.tzset()
+            yield
+        time.tzset()
+
+    def test_sun(self):
+        # Greenwich, 2026, approximate almanac times: 21 June 04:43 and 21:21 BST, 21 December 08:04 and 15:53 GMT.
+        with self.zone("GMT0BST,M3.5.0/1,M10.5.0"):
+            for day, rise, down in ((1782039600, 283, 1281), (1797854400, 484, 953)):
+                got = night.sun_minutes(day, 51.48, 0)
+                self.assertAlmostEqual(got[0], rise, delta=4)
+                self.assertAlmostEqual(got[1], down, delta=4)
+            dark = night.Span("sunset-sunrise", [51.48, 0])
+            self.assertEqual([dark.contains(self.at(h)) for h in (3, 12, 15, 17, 23)], [True, False, False, True, True])
+            mixed = night.Span("sunset-07:00", [51.48, 0])
+            self.assertEqual([mixed.contains(self.at(h)) for h in (3, 7, 17)], [True, False, True])
+
+    def test_polar_day_and_night(self):
+        dark = night.Span("sunset-sunrise", [78.2, 15.6])
+        with self.zone("UTC0"):
+            for day, want in ((1782039600, False), (1797854400, True)):
+                self.assertEqual({dark.contains(day + h * 3600) for h in range(24)}, {want})
 
     def test_dims_wakes_and_restores(self):
         with tempfile.TemporaryDirectory() as d:
@@ -346,7 +374,7 @@ class Night(unittest.TestCase):
             level.write_text("150\n")
             (dev / "max_brightness").write_text("200\n")
             self.assertEqual(night.find(d), dev)
-            dim = night.Dimmer(dev, night.parse_span("23:00-07:00"), 5)
+            dim = night.Dimmer(dev, night.Span("23:00-07:00", []), 5)
             dim.update(self.at(12))
             self.assertFalse(dim.tap())  # by day a tap is a normal tap
             dim.awake_until = 0
@@ -360,7 +388,7 @@ class Night(unittest.TestCase):
             dim.update(self.at(23, 2))
             self.assertEqual(level.read_text(), "10")
             # Killed while dim: the next run must not take the dim level for the normal one.
-            night.Dimmer(dev, (0, 1), 5)
+            night.Dimmer(dev, night.Span("00:00-00:01", []), 5)
             self.assertEqual(level.read_text(), "200")
             dim.close()
             self.assertEqual(level.read_text().strip(), "150")
@@ -421,7 +449,7 @@ class Config(unittest.TestCase):
 
     def test_rejects_mistakes(self):
         for text in ("[server]\nhots='x'", "[server]\ninterval='20'", "[server]\nhost='-oProxyCommand=x'", "[x]\na=1",
-                     "[display]\nnight='23-7'", "[display]\nnight_brightness=101", "[server]\nbackup_names={a=1}"):  # fmt: skip
+                     "[display]\nnight='23-7'", "[display]\nnight='sunset-07:00'", "[display]\nlocation=[91, 0]", "[display]\nnight_brightness=101", "[server]\nbackup_names={a=1}"):  # fmt: skip
             with self.assertRaises(config.ConfigError):
                 self.load(text)
 

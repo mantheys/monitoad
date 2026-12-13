@@ -45,7 +45,8 @@ class Config:
     framebuffer: str = "/dev/fb0"
     take_console: bool = False
     touch_device: str = "auto"  # "auto", "none", or /dev/input/eventN
-    night: str = ""  # "23:00-07:00" dims the screen between these times
+    night: str = ""  # "23:00-07:00" or "sunset-sunrise" dims the screen between these times
+    location: list[float] = field(default_factory=list)  # [latitude, longitude], for sunset and sunrise
     night_brightness: int = 5  # percent
     state_file: str = "~/.local/state/monitoad/services.json"
     services: dict[str, ServiceConfig] = field(default_factory=dict)
@@ -101,8 +102,14 @@ def load(path: str | None) -> Config:
         raise ConfigError('backup_names must look like { "my-backup" = "a better name" }')
     if not 0 <= cfg.night_brightness <= 100:
         raise ConfigError("night_brightness must be 0 to 100")
+    place = cfg.location
+    if place and not (
+        isinstance(place, list) and len(place) == 2 and all(type(v) in (int, float) for v in place)
+        and -90 < place[0] < 90 and -180 <= place[1] <= 180
+    ):  # fmt: skip
+        raise ConfigError("location must be [latitude, longitude] in degrees, north and east positive")
     try:
-        cfg.night and night.parse_span(cfg.night)
+        cfg.night and night.Span(cfg.night, place)
     except ValueError as e:
         raise ConfigError(f"night: {e}") from e
     cfg.services = {k: _build(ServiceConfig, v, f"services.{k}") for k, v in services.items()}
