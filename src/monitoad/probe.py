@@ -13,6 +13,8 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
+from . import backups
+
 MAX_BODY = 65536
 
 _HOST_SCRIPT = r"""
@@ -97,6 +99,7 @@ class Host:
     mem_available_kb: int = 0
     temp_c: int | None = None
     disks: list[Disk] = field(default_factory=list)
+    backups: list[backups.Backup] | None = None  # None: an older collector that does not read them
 
 
 def _quote(value: str) -> str:
@@ -116,8 +119,8 @@ class Script:
         self.n_http = 0
         self._parts = [f"LC_ALL=C; export LC_ALL\nmark() {{ printf '\\n@@{self.token} %s\\n' \"$1\"; }}\n"]
 
-    def host(self) -> None:
-        self._parts.append(_HOST_SCRIPT)
+    def host(self, backup_timers: list[str]) -> None:
+        self._parts.append(_HOST_SCRIPT + backups.script(backup_timers))
 
     def listeners(self) -> None:
         self._parts.append(_LISTEN_SCRIPT)
@@ -188,6 +191,7 @@ def parse_host(sections: dict[str, str]) -> Host:
     if temps:
         h.temp_c = round(max(temps) / 1000)
     h.disks = _parse_df(sections.get("disks", ""))
+    h.backups = backups.parse(sections.get("backups", ""))
     return h
 
 

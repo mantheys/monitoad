@@ -14,7 +14,8 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw, ImageFont
 
-from ..core import Sample, Service, Snapshot
+from ..backups import status
+from ..core import DISK_FULL, Sample, Service, Snapshot, problems
 from ..fmt import duration, size
 from ..modules import DOWN, UP, WARN, Row
 
@@ -22,6 +23,7 @@ BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
 TXT, MUTE = (233, 237, 243), (140, 150, 165)
 GREEN, AMBER, RED = (80, 200, 130), (240, 190, 70), (240, 100, 100)
 BLUE = (80, 160, 255)
+ALARM = (170, 30, 35)
 STATE_COLOR = {UP: GREEN, WARN: AMBER, DOWN: RED}
 
 _FONT_DIRS = (
@@ -92,17 +94,24 @@ class Canvas:
         self.d.ellipse(self.px((x, y, x + d, y + d)), fill=color)
 
 
-def level(pct: float, warn: float = 70, bad: float = 88):
+def level(pct: float, warn: float = 70, bad: float = DISK_FULL):
     return GREEN if pct < warn else AMBER if pct < bad else RED
 
 
-def _header(c: Canvas, title: str, sub: str, now: float) -> None:
+def _header(c: Canvas, snap: Snapshot, title: str, sub: str, now: float) -> str | None:
+    """Title, clock and, when something is wrong, a red banner. Returns the page about it."""
     t = time.localtime(now)
-    c.text(40, 34, title, 44, bold=True, max_w=c.w - 260)
-    c.text(40, 92, sub, 18, MUTE)
+    wrong = problems(snap, now)
+    if wrong:
+        c.d.rectangle(c.px((0, 0, c.w, 130)), fill=ALARM)
+        sub = wrong[0][0] if len(wrong) == 1 else f"{len(wrong)} problems: " + ", ".join(w for w, _ in wrong)
+    c.text(40, 34 if not wrong else 22, title, 44, bold=True, max_w=c.w - 260)
+    c.text(40, 92 if not wrong else 84, sub, 18 if not wrong else 26, MUTE if not wrong else TXT, bool(wrong), max_w=c.w - 300)
     c.text(c.w - 40, 40, time.strftime("%H:%M", t), 40, bold=True, right=True)
-    c.text(c.w - 40, 92, time.strftime("%a %d %b %Y", t), 18, MUTE, right=True)
-    c.d.line(c.px((40, 124, c.w - 40, 124)), fill=LINE, width=max(1, round(2 * c.s)))
+    c.text(c.w - 40, 92, time.strftime("%a %d %b %Y", t), 18, MUTE if not wrong else TXT, right=True)
+    if not wrong:
+        c.d.line(c.px((40, 124, c.w - 40, 124)), fill=LINE, width=max(1, round(2 * c.s)))
+    return wrong[0][1] if wrong else None
 
 
 def _footer(c: Canvas, snap: Snapshot, hint: str) -> None:
@@ -154,7 +163,9 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     c = Canvas(width, height)
     page = Page(c.image)
     up = snap.host.uptime_s
-    _header(c, snap.host.name, f"up {duration(up)}" if up is not None else "", now)
+    alarm = _header(c, snap, snap.host.name, f"up {duration(up)}" if up is not None else "", now)
+    if alarm and alarm != "overview":
+        page.targets.append((c.px((0, 0, c.w, 136)), alarm))
     _metrics(c, snap)
     x_disk = 40 + 2 * (c.w - 60) / 4  # the third tile shows the system disk
     page.targets.append((c.px((x_disk, 146, x_disk + (c.w - 140) / 4, 336)), "disks"))
@@ -184,10 +195,19 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     x = 40 + cw + gap
     c.card(x, top, cw, ch)
     c.text(x + 24, top + 22, "DISKS", 20, MUTE)
+    if jobs := snap.host.backups:
+        by = top + ch - 70
+        c.d.line(c.px((x + 24, by - 6, x + cw - 24, by - 6)), fill=LINE, width=max(1, round(2 * c.s)))
+        states = [status(b, now, snap.host.uptime_s)[1] for b in jobs]
+        good = states.count(UP)
+        col = RED if DOWN in states else AMBER if WARN in states else GREEN
+        c.text(x + 24, by + 18, "BACKUPS", 20, MUTE)
+        c.text(x + cw - 24, by + 16, f"{good} of {len(jobs)} OK", 22, col, bold=True, right=True)
+        page.targets.append((c.px((x, by - 6, x + cw, top + ch)), "backups"))
     page.targets.append((c.px((x, top, x + cw, top + ch)), "disks"))
     others = [d for d in snap.host.disks if d.mount != "/"]
     y = top + 62
-    for d in others[: max(1, int((ch - 62) // 92))]:
+    for d in others[: max(1, int((ch - 62 - (70 if jobs else 0)) // 92))]:
         pw = c.text(x + cw - 24, y + 4, f"{d.pct}%", 18, level(d.pct), right=True)
         c.text(x + 24, y, d.mount, 22, bold=True, max_w=cw - 64 - pw)
         c.text(x + 24, y + 31, f"{size(d.used_kb * 1024)} / {size(d.size_kb * 1024)}", 18, MUTE)
@@ -255,7 +275,7 @@ def history(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], 
     samples = list(samples)
     t1 = samples[-1].ts if samples else now
     t0 = min(samples[0].ts, t1 - 600) if samples else now - 600
-    _header(c, "History", f"{snap.host.name}, {_when(t0, now)} to {_when(t1, now)}", now)
+    _header(c, snap, "History", f"{snap.host.name}, {_when(t0, now)} to {_when(t1, now)}", now)
     h = (c.h - 146 - 60 - 40) / 3
     charts = (("CPU LOAD", "%", "cpu", 100, 70, 88), ("MEMORY", "%", "mem", 100, 70, 88), ("CPU TEMP", "°C", "temp", 90, 65, 80))
     for i, (label, unit, name, top, warn, bad) in enumerate(charts):
@@ -268,7 +288,7 @@ def history(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], 
 def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float, int]], now: float) -> Page:
     """Every disk, with how much it grew since monitoad started."""
     c = Canvas(width, height)
-    _header(c, "Disks", snap.host.name, now)
+    _header(c, snap, "Disks", snap.host.name, now)
     y, step = 146, 138
     room = max(1, int((c.h - y - 50) // step))
     shown = snap.host.disks[:room]
@@ -296,9 +316,38 @@ def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float,
     return Page(c.image, [((0, 0, width, height), "overview")])
 
 
+def backups(width: int, height: int, snap: Snapshot, now: float) -> Page:
+    c = Canvas(width, height)
+    _header(c, snap, "Backups", snap.host.name, now)
+    y, step = 146, 138
+    room = max(1, int((c.h - y - 50) // step))
+    order = {DOWN: 0, WARN: 1, UP: 2}
+    jobs = [(b, *status(b, now, snap.host.uptime_s)) for b in snap.host.backups or []]
+    jobs.sort(key=lambda j: order[j[2]])  # problems first, in case not all fit
+    for b, word, state in jobs[:room]:
+        c.card(40, y, c.w - 80, step - 16)
+        w = c.text(c.w - 62, y + 14, word.upper(), 24, STATE_COLOR[state], bold=True, right=True)
+        c.text(62, y + 14, b.name, 24, bold=True, max_w=c.w - 150 - w)
+        c.text(62, y + 50, b.about, 18, MUTE, max_w=c.w - 124)
+        parts = []
+        if b.start:
+            took = f", took {duration(b.end - b.start)}" if b.end and b.end >= b.start else ""
+            parts.append(f"last run {_when(b.start, now)}{took}")
+        if b.result not in ("", "success"):
+            parts.append("a condition was not met" if b.result == "skipped" else f"{b.result} {b.code}")
+        w = c.text(c.w - 62, y + 84, f"next {_when(b.next, now)}" if b.next else "", 18, MUTE, right=True)
+        c.text(62, y + 84, "   ".join(parts), 18, TXT, max_w=c.w - 150 - w)
+        y += step
+    if not jobs:
+        c.text(62, y + 20, "no backup timers found", 20, MUTE)
+    more = len(jobs) - room
+    _footer(c, snap, f"and {more} more, tap to go back" if more > 0 else "tap to go back")
+    return Page(c.image, [((0, 0, width, height), "overview")])
+
+
 def detail(width: int, height: int, snap: Snapshot, s: Service, now: float) -> Page:
     c = Canvas(width, height)
-    _header(c, s.module.name, snap.host.name, now)
+    _header(c, snap, s.module.name, snap.host.name, now)
     c.card(40, 146, c.w - 80, c.h - 206)
     col = STATE_COLOR[s.reading.state]
     c.dot(68, 178, col, 24)

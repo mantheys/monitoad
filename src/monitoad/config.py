@@ -7,6 +7,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import backups
+
 
 class ConfigError(Exception):
     pass
@@ -38,6 +40,7 @@ class Config:
     ssh_options: list[str] = field(default_factory=list)
     interval: int = 20
     scan_other_ports: bool = True
+    backup_timers: list[str] = field(default_factory=list)  # empty: every timer named like a backup
     framebuffer: str = "/dev/fb0"
     take_console: bool = False
     touch_device: str = "auto"  # "auto", "none", or /dev/input/eventN
@@ -87,5 +90,8 @@ def load(path: str | None) -> Config:
         raise ConfigError("interval must be at least 5 seconds")
     if cfg.host.startswith("-"):
         raise ConfigError("server.host must not start with '-'")
+    timers = cfg.backup_timers
+    if not isinstance(timers, list) or not all(isinstance(t, str) and backups.TIMER.fullmatch(t) for t in timers):
+        raise ConfigError('backup_timers must be a list of names such as "my-backup.timer"')
     cfg.services = {k: _build(ServiceConfig, v, f"services.{k}") for k, v in services.items()}
     return cfg

@@ -6,6 +6,7 @@ host = "dashboard@server.example"
 interval = 20             # seconds between refreshes
 # ssh_options = ["-i", "/etc/monitoad/id_ed25519"]
 # scan_other_ports = true  # look for services on unusual ports, once per start
+# backup_timers = ["nas-backup.timer"]  # default: every systemd timer named like a backup
 
 [display]
 framebuffer = "/dev/fb0"

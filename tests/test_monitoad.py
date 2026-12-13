@@ -1,6 +1,8 @@
 """Run with: PYTHONPATH=src python3 -m unittest discover tests"""
 
 import json
+import os
+import subprocess
 import tempfile
 import threading
 import unittest
@@ -10,8 +12,8 @@ from unittest import mock
 
 from PIL import Image
 
-from monitoad import collect, config, probe, touch
-from monitoad.core import Monitor
+from monitoad import backups, collect, config, probe, touch
+from monitoad.core import Monitor, Snapshot, problems
 from monitoad.modules import DOWN, UP, WARN
 from monitoad.ui import pages
 
@@ -218,6 +220,109 @@ class Parsing(unittest.TestCase):
     def test_df_without_type_column(self):
         text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /mnt/my disk\n"
         self.assertEqual(probe._parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50, 50, "/dev/sda1")])
+
+
+DAY = 86400
+T0 = 1768456800  # 2026-01-15 06:00 UTC
+
+
+def unit(name="nas-backup", timer="", service="", calendar=True):
+    """What the script prints for one timer that ran fine at T0."""
+    text = (
+        f"timer {name}.timer\nLoadState=loaded\nActiveState=active\n"
+        f"NextElapseUSecRealtime=Fri 2026-01-16 06:00:00 UTC\nLastTriggerUSec=Thu 2026-01-15 06:00:00 UTC\n{timer}\n"
+        "service\nDescription=Copy a=b\nSubState=dead\nResult=success\nExecMainStatus=0\nConditionResult=yes\n"
+        "ConditionTimestamp=Thu 2026-01-15 06:00:00 UTC\nAssertResult=no\nAssertTimestamp=\n"
+        "ExecMainStartTimestamp=Thu 2026-01-15 06:00:00 UTC\nExecMainExitTimestamp=Thu 2026-01-15 06:10:00 UTC\n"
+        f"{service}\n"
+    )
+    if calendar:
+        text += (
+            "calendar\nNormalized form: *-*-* 06:00:00\n    Next elapse: Fri 2026-01-16 06:00:00 UTC\n"
+            "       From now: 8h left\n   Iteration #2: Sat 2026-01-17 06:00:00 UTC\n"
+        )
+    return text
+
+
+class Backups(unittest.TestCase):
+    def status(self, now=T0 + 3600, uptime=30 * DAY, **kw):
+        (b,) = backups.parse(unit(**kw))
+        return backups.status(b, now, uptime)[0]
+
+    def test_parse(self):
+        (b,) = backups.parse(unit())
+        self.assertEqual((b.name, b.about, b.start, b.end - b.start, b.period), ("nas-backup", "Copy a=b", T0, 600, DAY))
+        self.assertEqual(len(backups.parse(unit("a") + unit("b"))), 2)
+        self.assertEqual(backups.parse(""), [])
+
+    def test_status(self):
+        never = "ExecMainStartTimestamp=\nExecMainExitTimestamp="
+        self.assertEqual(self.status(), "ok")
+        self.assertEqual(self.status(service="Result=exit-code\nExecMainStatus=1"), "failed")
+        self.assertEqual(self.status(service="SubState=start\nResult=success"), "running")
+        self.assertEqual(self.status(service="ConditionResult=no"), "skipped")
+        self.assertEqual(self.status(timer="ActiveState=inactive"), "timer is off")
+        self.assertEqual(self.status(timer="LoadState=not-found"), "not found")
+        self.assertEqual(self.status(service=never, uptime=60), "result unknown")  # ran before a restart
+        self.assertEqual(self.status(service=never, timer="LastTriggerUSec=", uptime=60), "not run yet")
+        self.assertEqual(self.status(service=never, timer="LastTriggerUSec="), "overdue")
+
+    def test_overdue(self):
+        self.assertEqual(self.status(now=T0 + DAY + 3600), "ok")
+        self.assertEqual(self.status(now=T0 + DAY + 7 * 3600), "overdue")
+        self.assertEqual(self.status(now=T0 + 90 * DAY, calendar=False), "ok")  # no calendar: cannot tell
+
+    def test_weekend_gap_is_not_late(self):
+        days = ["Fri 2026-01-16", "Mon 2026-01-19", "Tue 2026-01-20"]
+        lines = [f"   Iteration #{i}: {d} 06:00:00 UTC" for i, d in enumerate(days, 2)]
+        self.assertEqual(backups._period("\n".join(lines)), 3 * DAY)
+
+    def test_script_finds_backup_timers_only(self):
+        with tempfile.TemporaryDirectory() as d:
+            fake = Path(d, "systemctl")
+            fake.write_text(
+                "#!/bin/sh\ncase \"$*\" in\n"
+                "list-units*) printf '%s x\\n' nas-backup.timer dpkg-db-backup.timer restic-prune.timer fstrim.timer;;\n"
+                "*LoadState*) echo LoadState=loaded; echo ActiveState=active;;\n"
+                "*'-p Unit '*) echo Unit=nas.service;;\n*Description*) echo Description=Nightly;;\nesac\n"
+            )
+            fake.chmod(0o755)
+            env = {"PATH": f"{d}:{os.environ['PATH']}"}
+            for timers, names in (([], ["nas-backup"]), (["x.timer", "y.timer"], ["x", "y"])):
+                script = "mark() { :; }\n" + backups.script(timers)
+                out = subprocess.run(["sh", "-s"], input=script, env=env, capture_output=True, text=True).stdout
+                found = backups.parse(out)
+                self.assertEqual([b.name for b in found], names)
+                self.assertEqual(found[0].about, "Nightly")
+
+    def test_odd_timer_names_are_refused(self):
+        with self.assertRaises(ValueError):
+            backups.script(["a.timer'; id; '.timer"])
+
+    def test_banner_and_collector(self):
+        host = probe.Host(uptime_s=30 * DAY, disks=[probe.Disk("/", 100, 95, 95)])
+        host.backups = backups.parse(unit() + unit("bad-backup", service="Result=timeout"))
+        host, _ = collect.loads(collect.dumps(host, []))
+        snap = Snapshot(T0, host, [])
+        self.assertEqual([w for w, _ in problems(snap, T0)], ["/ is 95% full", "bad-backup failed"])
+        page = pages.overview(1024, 768, snap, T0)
+        self.assertEqual(page.hit(100, 50), "disks")
+        self.assertEqual(page.image.getpixel((5, 5)), pages.ALARM)
+        self.assertEqual(page.hit(700, 690), "backups")
+        pages.backups(1024, 768, snap, T0)
+
+    def test_older_collector_without_backups(self):
+        old = json.loads(collect.dumps(probe.Host(), []))
+        del old["host"]["backups"]
+        host, _ = collect.loads(json.dumps(old))
+        self.assertIsNone(host.backups)
+        page = pages.overview(1024, 768, Snapshot(T0, host, []), T0)
+        self.assertIsNone(page.hit(100, 50))
+
+    def test_one_missed_refresh_raises_no_banner(self):
+        snap = Snapshot(T0, probe.Host(), [], "timed out")
+        self.assertEqual(problems(snap, T0 + 30), [])
+        self.assertEqual(len(problems(snap, T0 + 120)), 1)
 
 
 class Screen(unittest.TestCase):

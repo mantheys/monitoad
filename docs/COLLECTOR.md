@@ -32,5 +32,8 @@ collector = true
 ssh_options = ["-i", "/etc/monitoad/display"]
 ```
 
+To name the backup timers to watch, add a line such as `backup_timers = ["nas-backup.timer"]`
+under `[server]` in `/etc/monitoad/collector.toml`. An update keeps that line and nothing else.
+
 Run the installer again to update the collector. If the two sides no longer match, the
 display says that the collector has a different version.

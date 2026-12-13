@@ -37,8 +37,10 @@ for key in immich paperless syncthing; do
     install -o root -g "$user" -m 640 "$key.key" "$etc/keys/$key.key"
     rm -f "$key.key"
 done
+keep=$(grep '^backup_timers *= *\[.*\]$' "$etc/collector.toml" 2>/dev/null || true)  # the only setting an update keeps
 {
     printf '[server]\nstate_file = "%s/state/services.json"\n' "$home"
+    [ -z "$keep" ] || printf '%s\n' "$keep"
     for key in immich paperless syncthing; do
         [ ! -s "$etc/keys/$key.key" ] || printf '\n[services.%s]\napi_key_file = "%s/keys/%s.key"\n' "$key" "$etc" "$key"
     done
@@ -48,6 +50,8 @@ chmod 640 "$etc/collector.toml"
 
 runuser -u "$user" -- /usr/local/bin/monitoad-collect | python3 -c '
 import json, sys
-for s in json.load(sys.stdin)["services"]:
-    print(s["name"], s["state"], s["summary"])'
+d = json.load(sys.stdin)
+for s in d["services"]:
+    print(s["name"], s["state"], s["summary"])
+print("Backup timers:", ", ".join(b["name"] for b in d["host"]["backups"] or []) or "none found")'
 echo "Done. To remove it all: userdel $user; rm -r $home $etc /usr/local/bin/monitoad-collect"

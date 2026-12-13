@@ -51,6 +51,8 @@ class App:
             return pages.history(width, height, snap, self.mon.history, self.mon.now())
         if self.page_id == "disks":
             return pages.disks(width, height, snap, self.mon.disk_start, self.mon.now())
+        if self.page_id == "backups":
+            return pages.backups(width, height, snap, self.mon.now())
         for s in snap.services:
             if s.module.id == self.page_id:
                 return pages.detail(width, height, snap, s, self.mon.now())
@@ -104,7 +106,7 @@ def main() -> int:
     sub.add_parser("detect", help="print the services found, then exit")
     png = sub.add_parser("png", help="draw one page to a PNG file")
     png.add_argument("file")
-    png.add_argument("--page", default="overview", help="overview, history, disks or a module id")
+    png.add_argument("--page", default="overview", help="overview, history, disks, backups or a module id")
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:

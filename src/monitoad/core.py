@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import modules, probe, transport
+from . import backups, modules, probe, transport
 from .config import Config
 from .modules import DOWN, Module, Reading
 
@@ -62,6 +62,23 @@ class Snapshot:
     host: probe.Host
     services: list[Service]
     error: str = ""
+
+
+DISK_FULL = 88  # percent
+STALE_S = 90
+
+
+def problems(snap: Snapshot, now: float) -> list[tuple[str, str]]:
+    """What needs attention, most urgent first, as (text, page that shows it)."""
+    out = []
+    if snap.error and now - snap.ts > STALE_S:  # one missed refresh is not worth a banner
+        out.append(("No connection to the server", "overview"))
+    out += [(f"{s.module.name} is down", s.module.id) for s in snap.services if s.reading.state == DOWN]
+    out += [(f"{d.mount} is {d.pct}% full", "disks") for d in snap.host.disks if d.pct >= DISK_FULL]
+    for b in snap.host.backups or []:
+        if text := backups.problem(b, now, snap.host.uptime_s):
+            out.append((text, "backups"))
+    return out
 
 
 class Monitor:
@@ -163,7 +180,7 @@ class Monitor:
 
             return collect.loads(transport.run(self.cfg, "", 45))
         script = probe.Script()
-        script.host()
+        script.host(self.cfg.backup_timers)
         active = []
         for m in self.mods:
             if url := self.found.get(m.id):

@@ -14,7 +14,7 @@ import time
 from dataclasses import asdict, fields
 from pathlib import Path
 
-from . import modules, probe
+from . import backups, modules, probe
 from .config import ConfigError, load
 from .core import Monitor, Service
 from .modules import DOWN, UP, WARN, Reading, Row
@@ -53,6 +53,8 @@ def loads(text: str) -> tuple[probe.Host, list[Service]]:
             raise TransportError("the collector on the server has a different version")
         raw = _known(probe.Host, data["host"])
         raw["disks"] = [probe.Disk(**_known(probe.Disk, d)) for d in raw["disks"]]
+        if raw.get("backups") is not None:
+            raw["backups"] = [backups.Backup(**_known(backups.Backup, b)) for b in raw["backups"]]
         return probe.Host(**raw), [_service(s) for s in data["services"]]
     except (ValueError, TypeError, KeyError, AttributeError) as e:
         raise TransportError("the server did not answer like monitoad-collect") from e

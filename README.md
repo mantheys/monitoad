@@ -6,8 +6,8 @@ Point it at a server over SSH. It finds the services running there and shows the
 ![Overview page with sample data](docs/overview.png)
 
 *Sample data. Tap a service for its [detail page](docs/detail.png), or the rest for
-[disk](docs/disks.png) and
-[history graphs](docs/history.png).*
+[disks](docs/disks.png), [backups](docs/backups.png) and [history graphs](docs/history.png).
+The top turns [red](docs/problem.png) when something is wrong.*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
 Paperless-ngx and Syncthing. Counts with an API key are confirmed for all three, on that same server. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
@@ -19,6 +19,8 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
   service by its answer, not by container labels or a config file. No login is needed.
 - **Installs nothing on the server.** It needs an SSH login and `curl` there. An optional
   [collector](docs/COLLECTOR.md) keeps the API keys off the display.
+- **Watches your backups.** It finds systemd timers named like a backup and shows when each last
+  ran. One that failed, was skipped or is overdue turns the top of the screen red.
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
   `/dev/input`. It uses Python and Pillow, and about 30 MB of memory.
 - **Is modular.** One service is one Python file of about 50 lines. See
@@ -30,6 +32,9 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
   [Homepage](https://github.com/gethomepage/homepage) supports far more.
 - It sends no alerts, and its history covers only the last six hours, in memory. Use [Beszel](https://github.com/henrygd/beszel) for that.
 - For Syncthing it reads the overall sync state, not the errors of single folders.
+- It sees only backups started by systemd timers, not cron. "OK" means the command reported
+  success, so still test restoring. It cannot tell that a timer was removed unless you list it in
+  `backup_timers`, or that one is late if it has no `OnCalendar`.
 - It shows one server, on 32-bit landscape framebuffers only.
 - It finds plain HTTP services. For one that is only reachable through HTTPS, set its `url`.
 
