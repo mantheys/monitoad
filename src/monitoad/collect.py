@@ -2,11 +2,13 @@
 
 It runs as the forced command of an SSH login, so a display with that login gets the
 numbers on the dashboard and nothing else. The API keys stay on the server.
-It takes no input: arguments, stdin and SSH_ORIGINAL_COMMAND are ignored.
+The only input it looks at is the SSH command "app", which prints this program file itself,
+for displays with self_update. Anything else is ignored.
 """
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import sys
@@ -14,7 +16,7 @@ import time
 from dataclasses import asdict, fields
 from pathlib import Path
 
-from . import backups, modules, probe
+from . import backups, modules, probe, update
 from .config import ConfigError, load
 from .core import Monitor, Service
 from .modules import DOWN, UP, WARN, Reading, Row
@@ -112,6 +114,9 @@ def collect(config_path: str) -> str:
 
 
 def main() -> int:
+    if os.environ.get("SSH_ORIGINAL_COMMAND") == update.COMMAND and (path := update.own_file()):
+        print(base64.b64encode(path.read_bytes()).decode())
+        return 0
     try:
         print(collect(CONFIG))
         return 0

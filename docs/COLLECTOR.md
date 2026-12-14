@@ -10,7 +10,7 @@ the dashboard shows. The display's SSH login can run it and nothing else.
 |---|---|---|
 | Installed on the server | Nothing | One file, one account, one config folder |
 | API keys are on | The display | The server |
-| A stolen display can | Run commands as the SSH account, use the keys | Read the dashboard's numbers, from your network only |
+| A stolen display can | Run commands as the SSH account, use the keys | Read the dashboard's numbers and monitoad's own code, from your network only |
 
 ## Set it up
 
@@ -34,6 +34,20 @@ ssh_options = ["-i", "/etc/monitoad/display"]
 
 To name the backup timers to watch, add a line such as `backup_timers = ["nas-backup.timer"]`
 under `[server]` in `/etc/monitoad/collector.toml`. An update keeps that line and nothing else.
+
+## Let displays update themselves
+
+`monitoad-collect` holds all of monitoad. With `self_update = true` under `[server]`, a display
+fetches that file at start and every 15 minutes, checks that it starts with the display's own
+config, and runs it. You then update every display by updating the server.
+
+- The version installed on the display stays there. It takes over when the server is away at
+  start, or when the fetched version does not start or crashes within a minute.
+- It cannot notice a version that runs but hangs or shows nonsense.
+- The display runs whatever the server sends, with the rights monitoad has there (often root).
+  Whoever is root on the server therefore controls the display, so it is off by default.
+
+## Update
 
 Run the installer again to update the collector. If the two sides no longer match, the
 display says that the collector has a different version.

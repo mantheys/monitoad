@@ -1,20 +1,24 @@
 """Run with: PYTHONPATH=src python3 -m unittest discover tests"""
 
+import base64
 import contextlib
+import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
 from PIL import Image
 
-from monitoad import backups, collect, config, night, probe, touch
+from monitoad import backups, collect, config, night, probe, touch, update
 from monitoad.core import Monitor, Snapshot, problems
 from monitoad.modules import DOWN, UP, WARN
 from monitoad.ui import pages
@@ -410,6 +414,102 @@ class Night(unittest.TestCase):
             dim.awake_until = 0
             dim.update(self.at(19))
             self.assertEqual(int(level.read_text()), 40)
+
+
+class Update(unittest.TestCase):
+    """A fake ssh runs the built monitoad-collect the way the server would."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.app = self.dir / "collect"
+        self.root = Path(__file__).parent.parent
+        with zipfile.ZipFile(self.app, "w") as z:
+            for f in (self.root / "src").rglob("*.py"):
+                z.write(f, f.relative_to(self.root / "src"))
+        self.ssh = self.dir / "ssh"
+        self.serve(
+            'for last; do :; done\nSSH_ORIGINAL_COMMAND="$last" exec '
+            f"{sys.executable} -I -c 'import sys; sys.path.insert(0, \"{self.app}\");"
+            " from monitoad import collect; sys.exit(collect.main())'"
+        )
+        path = mock.patch.dict(os.environ, {"PATH": f"{self.dir}:{os.environ['PATH']}"})
+        path.start()
+        self.addCleanup(path.stop)
+        self.conf = self.dir / "config.toml"
+        self.conf.write_text(f'[server]\nhost="x"\ncollector=true\nself_update=true\nstate_file="{self.dir}/s/s.json"\n')
+
+    def serve(self, script):
+        self.ssh.write_text("#!/bin/sh\n" + script + "\n")
+        self.ssh.chmod(0o755)
+
+    def updater(self):
+        return update.Updater(config.load(str(self.conf)), str(self.conf))
+
+    def quiet(self):
+        return contextlib.redirect_stderr(io.StringIO())
+
+    def test_fetch_and_start(self):
+        u = self.updater()
+        path = u.fetch()
+        self.assertEqual(path.read_bytes(), self.app.read_bytes())
+        self.assertEqual(path.stat().st_mode & 0o77, 0)
+        # start() replaces the process, so do it in another one, from a folder with another monitoad.
+        (self.dir / "monitoad").mkdir()
+        (self.dir / "monitoad" / "__init__.py").write_text("raise SystemExit('wrong version')")
+        code = (
+            f"import sys; sys.path.insert(0, {str(self.root / 'src')!r}); sys.argv = ['x', '--version'];"
+            f"from monitoad import config, update; from pathlib import Path; c = {str(self.conf)!r};"
+            f"update.Updater(config.load(c), c).start(Path({str(path)!r}))"
+        )
+        p = subprocess.run([sys.executable, "-c", code], cwd=self.dir, capture_output=True, text=True)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, __import__("monitoad").__version__), p.stderr)
+
+    def test_same_version_is_not_fetched_again(self):
+        with mock.patch.dict(os.environ, {"MONITOAD_APP": update._id(self.app.read_bytes())}):
+            self.assertIsNone(self.updater().fetch())
+
+    def test_crashed_version_is_not_used_again(self):
+        u = self.updater()
+        with mock.patch.object(os, "execve"), self.quiet():
+            u.start(u.fetch())
+        with self.quiet():
+            again = self.updater()  # the installed version is back, so the fetched one crashed
+        self.assertIsNone(again.fetch())
+        self.assertIsNone(self.updater().fetch())
+
+    def test_stopped_version_is_used_again(self):
+        u = self.updater()
+        with mock.patch.object(os, "execve"), self.quiet():
+            u.start(u.fetch())
+        with mock.patch.dict(os.environ, {"MONITOAD_APP": u.trying}):
+            self.updater().proven()
+        self.assertIsNotNone(self.updater().fetch())
+
+    def test_bad_answers_change_nothing(self):
+        broken = base64.b64encode(b"not a zip file").decode()
+        for script in ('echo \'{"format": 1}\'', "true", f"echo {broken}"):
+            self.serve(script)
+            with self.quiet():
+                self.assertIsNone(self.updater().fetch(), script)
+        self.assertEqual([f.name for f in (self.dir / "s").iterdir()], ["s.update"])
+        self.serve("exit 255")
+        with self.assertRaises(update.transport.TransportError):
+            self.updater().fetch()
+
+    def test_version_that_rejects_our_config_is_refused(self):
+        u = self.updater()
+        self.conf.write_text(self.conf.read_text() + "made_up = 1\n")
+        with self.quiet():
+            self.assertIsNone(u.fetch())
+
+    def test_only_the_word_app_gives_the_file(self):
+        for command in ("", "app; id", "app ", "cat /etc/passwd"):
+            with mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": command}):
+                with mock.patch.object(collect, "collect", return_value="reading"), contextlib.redirect_stdout(io.StringIO()) as out:
+                    collect.main()
+            self.assertEqual(out.getvalue(), "reading\n")
 
 
 class Screen(unittest.TestCase):

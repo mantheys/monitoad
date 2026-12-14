@@ -8,8 +8,9 @@ import signal
 import sys
 import threading
 import time
+from pathlib import Path
 
-from . import __version__, config, night, transport
+from . import __version__, config, night, transport, update
 from .core import Monitor
 from .ui import pages
 
@@ -19,7 +20,7 @@ RESCAN_S = 900
 class App:
     """The screen loop. Fetching runs in a thread so taps answer at once."""
 
-    def __init__(self, cfg: config.Config, verbose: bool = False) -> None:
+    def __init__(self, cfg: config.Config, verbose: bool = False, config_path: str | None = None) -> None:
         self.cfg = cfg
         self.verbose = verbose
         self.mon = Monitor(cfg)
@@ -27,10 +28,12 @@ class App:
         self.problem = "looking for services"
         self.ready = False
         self.changed = threading.Event()
+        self.updater = update.Updater(cfg, config_path) if cfg.collector and cfg.self_update else None
+        self.new_app: Path | None = None
 
     def fetch_forever(self) -> None:
-        next_scan = 0.0
-        while True:
+        next_scan = next_update = 0.0
+        while self.new_app is None:
             try:
                 if time.monotonic() >= next_scan:
                     self.mon.detect()
@@ -41,6 +44,14 @@ class App:
             except (transport.TransportError, config.ConfigError) as e:
                 self.problem = self.mon.last.error = str(e)
             self.changed.set()
+            # Separate from the reading above, which fails when the versions no longer match.
+            if self.updater and time.monotonic() >= next_update:
+                try:
+                    self.new_app = self.updater.fetch()
+                    next_update = time.monotonic() + update.CHECK_S
+                except (transport.TransportError, OSError) as e:
+                    print(f"monitoad: no update: {e}", file=sys.stderr)
+                self.changed.set()
             time.sleep(self.cfg.interval)
 
     def draw(self, width: int, height: int) -> pages.Page:
@@ -57,6 +68,11 @@ class App:
             if s.module.id == self.page_id:
                 return pages.detail(width, height, snap, s, self.mon.now())
         return pages.overview(width, height, snap, self.mon.now())
+
+    def stop(self, *_) -> None:
+        if self.updater:
+            self.updater.proven()  # stopped on purpose, so not a crash
+        sys.exit(0)
 
     def dimmer(self) -> night.Dimmer | None:
         steps = self.cfg.dim_steps()
@@ -80,14 +96,17 @@ class App:
         touch = Touch(dev) if dev and dev != "none" else None
         dimmer = self.dimmer()
         print(f"screen {fb.width}x{fb.height}, touch {dev or 'not found'}", file=sys.stderr)
-        signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+        signal.signal(signal.SIGTERM, self.stop)
         threading.Thread(target=self.fetch_forever, daemon=True).start()
+        started = time.monotonic()
         try:
-            while True:
+            while self.new_app is None:
                 self.changed.clear()
                 page = self.draw(fb.width, fb.height)
                 fb.show(page.image)
                 minute = int(self.mon.now() // 60)
+                if self.updater and time.monotonic() - started > update.PROVEN_S:
+                    self.updater.proven()
                 while not self.changed.is_set() and int(self.mon.now() // 60) == minute:
                     if dimmer and self.ready:  # before that our clock may be wrong
                         dimmer.update(self.mon.now())
@@ -109,6 +128,7 @@ class App:
             if dimmer:
                 dimmer.close()
             fb.close()
+        self.updater.start(self.new_app)
 
 
 def _size(text: str) -> tuple[int, int]:
@@ -130,7 +150,7 @@ def main() -> int:
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:
-        app = App(config.load(args.config), args.verbose)
+        app = App(config.load(args.config), args.verbose, args.config)
         if args.cmd == "run":
             app.run()
             return 0

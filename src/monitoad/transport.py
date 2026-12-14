@@ -16,7 +16,7 @@ class TransportError(Exception):
     pass
 
 
-def _command(cfg: Config) -> list[str]:
+def _command(cfg: Config, command: str) -> list[str]:
     if cfg.host == "local":
         return ["sh", "-s"]
     runtime = os.environ.get("XDG_RUNTIME_DIR") or os.path.expanduser("~/.ssh")
@@ -30,15 +30,16 @@ def _command(cfg: Config) -> list[str]:
         "-o", "ControlPersist=120",
         *cfg.ssh_options,
         "--", cfg.host,
-        # A collector login ignores any command and always runs monitoad-collect.
-        *([] if cfg.collector else ["sh -s"]),
+        # A collector login always runs monitoad-collect, which only looks for the word "app".
+        *([command] if command else []),
     ]  # fmt: skip
 
 
-def run(cfg: Config, script: str, timeout: float) -> str:
+def run(cfg: Config, script: str, timeout: float, command: str = "") -> str:
+    command = command if cfg.collector else "sh -s"
     try:
         p = subprocess.run(
-            _command(cfg), input=script.encode(), capture_output=True, timeout=timeout
+            _command(cfg, command), input=script.encode(), capture_output=True, timeout=timeout
         )
     except subprocess.TimeoutExpired as e:
         raise TransportError("server did not answer in time") from e
