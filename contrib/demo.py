@@ -7,7 +7,7 @@ import time
 from monitoad import backups, probe, usage
 from monitoad.core import Sample, Service, Snapshot, Watch
 from monitoad.modules import ALL, Response
-from monitoad.ui import metrics, pages
+from monitoad.ui import drives, metrics, pages
 
 NOW = time.mktime((2026, 1, 15, 20, 15, 0, 0, 0, -1))
 
@@ -70,6 +70,9 @@ host = probe.Host(
     mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
     disks=[probe.Disk("/", 244140625, 92773437, 38, 138900000, "/dev/nvme0n1p2", "ext4"),
      probe.Disk("/srv/media", 1953125000, 1425781250, 73, 527300000, "/dev/sda1", "xfs")],
+    drives=[probe.Drive("nvme0n1", 250059350016, "Example NVMe 250GB", "nvme", [["nvme0n1p2", 250000000000, "ext4", "", "/"]]),
+            probe.Drive("sda", 2000398934016, "Example SSD 2TB", "usb", [["sda1", 2000397868544, "xfs", "media", "/srv/media"]]),
+            probe.Drive("sdb", 750156374016, "Example HDD 750GB", "usb", [["sdb1", 750154416128, "exfat", "SPARE", ""]])],
     backups=JOBS,
 )  # fmt: skip
 snap = Snapshot(NOW, host, [
@@ -89,7 +92,12 @@ samples[200:212] = [Sample(s.ts) for s in samples[200:212]]
 pages.history(1024, 768, snap, samples, NOW).image.save(f"{out}/history.png")
 start = {"/": (NOW - 18000, 92773437), "/srv/media": (NOW - 18000, 1423000000)}
 stored = {"/srv/media": [[today - 30 + i, 1425781250 - (30 - i) * 4200000, 1953125000] for i in range(30)]}
-pages.disks(1024, 768, snap, start, NOW, stored, RATES.disks).image.save(f"{out}/disks.png")
+drives.disks(1024, 768, snap, start, NOW, stored, RATES.disks).image.save(f"{out}/disks.png")
+G = 2**20
+tree = [["photos", 890 * G, [["2025", 310 * G], ["2024", 262 * G], ["2023", 170 * G], ["2022", 96 * G], ["albums", 41 * G]]],
+        ["videos", 356 * G, [["family", 220 * G], ["trips", 136 * G]]], ["music", 74 * G, []], ["documents", 31 * G, []], ["books", 8 * G, []]]  # fmt: skip
+drives.drive(1024, 768, snap, "disk:/srv/media", {"time": NOW - 13 * H, "mounts": {"/srv/media": tree}}, start, NOW, stored,
+             RATES.disks).image.save(f"{out}/drive.png")  # fmt: skip
 metrics.cpu(1024, 768, snap, samples, RATES, NOW).image.save(f"{out}/cpu.png")
 metrics.memory(1024, 768, snap, samples, NOW).image.save(f"{out}/memory.png")
 metrics.temperature(1024, 768, snap, samples, NOW).image.save(f"{out}/temperature.png")

@@ -25,6 +25,7 @@ mark load; cat /proc/loadavg
 mark nproc; nproc
 mark mem; grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
 mark disks; df -PTk 2>/dev/null || df -Pk
+mark drives; lsblk -J -b -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT,MODEL,TRAN 2>/dev/null
 mark temp
 for h in /sys/class/hwmon/hwmon*; do
   case "$(cat "$h/name" 2>/dev/null)" in
@@ -104,6 +105,27 @@ class Disk:
 
 
 @dataclass
+class Drive:
+    """A physical drive, mounted or not."""
+
+    name: str  # sda
+    size: int  # bytes
+    model: str = ""
+    bus: str = ""  # usb, nvme, sata
+    parts: list[list] = field(default_factory=list)  # [name, bytes, file system, label, mount point]
+
+    @property
+    def idle(self) -> bool:
+        """Nothing on it is mounted, nor part of a pool, RAID or encrypted volume that could be in use."""
+        return not any(p[4] or p[2].endswith(("_member", "_LUKS", "swap")) for p in self.parts)
+
+    @property
+    def label(self) -> str:
+        named = [p for p in self.parts if p[3]]
+        return max(named, key=lambda p: p[1])[3] if named else ""
+
+
+@dataclass
 class Host:
     name: str = "server"
     time: int | None = None  # server clock, in seconds since 1970
@@ -114,6 +136,7 @@ class Host:
     mem_available_kb: int = 0
     temp_c: int | None = None
     disks: list[Disk] = field(default_factory=list)
+    drives: list[Drive] | None = None  # None: an older collector, or no lsblk
     os: str = ""
     kernel: str = ""
     reboot: bool = False  # an update waits for a restart
@@ -210,7 +233,8 @@ def parse_host(sections: dict[str, str], known: list[tuple[str, str]]) -> Host:
     temps = [int(t) for t in sections.get("temp", "").split() if t.isdigit()]
     if temps:
         h.temp_c = round(max(temps) / 1000)
-    h.disks = _parse_df(sections.get("disks", ""))
+    h.disks = parse_df(sections.get("disks", ""))
+    h.drives = _parse_lsblk(sections.get("drives", ""))
     h.backups = backups.parse(sections.get("backups", ""))
     _parse_system(h, sections.get("system", ""))
     h.usage = usage.parse(sections, known)
@@ -235,7 +259,7 @@ def _parse_system(h: Host, text: str) -> None:
             h.failed.append([name.removesuffix(".service"), about.get("Description", "")])
 
 
-def _parse_df(text: str) -> list[Disk]:
+def parse_df(text: str) -> list[Disk]:
     disks, seen = [], set()
     for line in text.splitlines()[1:]:
         m = re.match(r"(\S+)\s+(?:([a-zA-Z]\S*)\s+)?(\d+)\s+(\d+)\s+(\d+)\s+(\d+)%\s+(/.*)$", line)
@@ -247,6 +271,25 @@ def _parse_df(text: str) -> list[Disk]:
         seen.add(dev)  # bind mounts repeat the same device
         disks.append(Disk(mount, int(size), int(used), int(pct), int(avail), dev, fs or ""))
     return disks
+
+
+def _parse_lsblk(text: str) -> list[Drive] | None:
+    try:
+        devices = json.loads(text)["blockdevices"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    out = []
+    for d in devices:
+        if d.get("type") != "disk" or not int(d.get("size") or 0) or re.match(r"zram|ram|loop|nbd|fd", d["name"]):
+            continue
+        v = Drive(d["name"], int(d["size"]), (d.get("model") or "").strip(), d.get("tran") or "")
+        todo = list(d.get("children") or []) or [d]  # a file system can fill the drive without partitions
+        while todo:
+            p = todo.pop(0)
+            v.parts.append([p["name"], int(p.get("size") or 0), p.get("fstype") or "", p.get("label") or "", p.get("mountpoint") or ""])
+            todo += p.get("children") or []
+        out.append(v)
+    return out
 
 
 def parse_listeners(text: str) -> dict[int, str]:

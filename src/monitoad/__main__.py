@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__, config, night, transport, update
 from .core import Monitor
-from .ui import metrics, pages
+from .ui import drives, metrics, pages
 
 RESCAN_S = 900
 
@@ -58,6 +58,9 @@ class App:
         snap = self.mon.last
         if not self.ready:
             return pages.message(width, height, "Connecting to server", self.problem)
+        if self.page_id.startswith(("disk:", "drive:")):
+            return drives.drive(width, height, snap, self.page_id, self.mon.folders, self.mon.disk_start, self.mon.now(),
+                                self.mon.long["disks"], self.mon.rates.disks)  # fmt: skip
         base, seconds = pages.split_range(self.page_id)
         now = self.mon.now()
         if base == "history":
@@ -71,7 +74,7 @@ class App:
         if self.page_id == "system":
             return pages.system(width, height, snap, now, self.mon.rates.net)
         if self.page_id == "disks":
-            return pages.disks(width, height, snap, self.mon.disk_start, self.mon.now(), self.mon.long["disks"], self.mon.rates.disks)
+            return drives.disks(width, height, snap, self.mon.disk_start, self.mon.now(), self.mon.long["disks"], self.mon.rates.disks)
         if self.page_id == "backups":
             return pages.backups(width, height, snap, self.mon.now())
         for s in snap.services:
@@ -159,7 +162,7 @@ def main() -> int:
     sub.add_parser("detect", help="print the services found, then exit")
     png = sub.add_parser("png", help="draw one page to a PNG file")
     png.add_argument("file")
-    png.add_argument("--page", default="overview", help="overview, cpu, memory, disks, temperature, history, backups, system or a module id; -24h or -7d for longer graphs")
+    png.add_argument("--page", default="overview", help="overview, cpu, memory, disks, disk:/, temperature, history, backups, system or a module id; -24h or -7d for longer graphs")
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:

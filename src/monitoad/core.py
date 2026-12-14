@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import backups, history, modules, probe, transport, usage
+from . import backups, folders, history, modules, probe, transport, usage
 from .config import Config
 from .modules import DOWN, Module, Reading
 
@@ -96,6 +96,7 @@ class Monitor:
         self.store = history.History(Path(cfg.state_file).expanduser().with_suffix(".history"))
         self.long: dict = {"points": [], "disks": {}, "counts": {}}
         self.long_read = 0.0
+        self.folders: dict | None = None
         self.rates = usage.Rates()
         self.answers: dict[str, deque[tuple[float, float | None]]] = {}  # service: time, seconds it took
         self.clock_offset = 0.0  # server time minus ours: old displays often have no working clock
@@ -196,9 +197,12 @@ class Monitor:
     def _read_long(self) -> None:
         try:
             if self.cfg.collector:
-                self.long = history.check(json.loads(transport.run(self.cfg, "", 45, history.COMMAND)))
+                data = json.loads(transport.run(self.cfg, "", 45, history.COMMAND))
+                self.long = history.check(data)
+                self.folders = folders.check(data["folders"]) if data.get("folders") else None
             else:
                 self.long = self.store.read()
+                self.folders = folders.read() if self.cfg.host == "local" else None
         except (transport.TransportError, ValueError, OSError):
             return  # keep what we have; an older collector answers with a reading
         finally:

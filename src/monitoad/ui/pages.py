@@ -325,54 +325,6 @@ def _soon(days: float) -> str:
     return f"{round(days / 7)} weeks" if days < 60 else f"{round(days / 30.4)} months"
 
 
-def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float, int]], now: float,
-          stored: dict[str, list] | None = None, speeds: dict[str, tuple[float, float]] | None = None) -> Page:  # fmt: skip
-    """Every disk, with how much it grew and when it would be full."""
-    c = Canvas(width, height)
-    header(c, snap, "Disks", snap.host.name, now)
-    y = 146
-    step = 182 if len(snap.host.disks) <= int((c.h - y - 50) // 182) else 138  # room for the speeds, if few
-    room = max(1, int((c.h - y - 50) // step))
-    shown = snap.host.disks[:room]
-    for d in shown:
-        c.card(40, y, c.w - 80, step - 16)
-        col = level(d.pct)
-        pw = c.text(c.w - 62, y + 14, f"{d.pct}%", 24, col, bold=True, right=True)
-        days = (stored or {}).get(d.mount, [])
-        left = past.days_left(days, d.avail_kb, d.size_kb, now) if d.avail_kb is not None else None
-        fw = 0.0
-        if left is not None and left < 3 * 365:
-            hue = RED if left < 14 else AMBER if left < 60 else MUTE
-            fw = c.text(c.w - 82 - pw, y + 19, f"full in about {_soon(left)}", 18, hue, right=True)
-        c.text(62, y + 14, d.mount, 24, bold=True, max_w=c.w - 170 - pw - fw)
-        c.bar(62, y + 52, c.w - 124, d.pct / 100, col)
-        parts = [f"{size(d.used_kb * 1024)} of {size(d.size_kb * 1024)} used"]
-        if d.avail_kb is not None:
-            parts.append(f"{size(d.avail_kb * 1024)} free")
-        if d.device:
-            parts.append(f"{d.device} {d.fs}".strip())
-        since, used = start.get(d.mount, (now, d.used_kb))
-        change = (d.used_kb - used) * 1024
-        grew = "no change" if abs(change) < 2**20 else f"{'+' if change > 0 else '-'}{size(abs(change))}"
-        period = f"since {_when(since, now)}"
-        if longer := past.change(days, d.used_kb, d.size_kb, now):
-            gain, span = longer[0] * 1024, longer[1]
-            grew = "no change" if abs(gain) < 2**20 else f"{'+' if gain > 0 else '-'}{size(abs(gain))}"
-            period = f"in {span} days" if span > 1 else "since yesterday"
-        w = c.text(c.w - 62, y + 82, f"{grew} {period}", 18, MUTE, right=True)
-        c.text(62, y + 82, "   ".join(parts), 18, MUTE, max_w=c.w - 144 - w)
-        if step > 138:
-            now_rw = (speeds or {}).get(d.device.removeprefix("/dev/"))
-            text = f"reading {size(now_rw[0])}/s   writing {size(now_rw[1])}/s" if now_rw else "reading --   writing --"
-            c.text(62, y + 122, text, 18, TXT)
-        y += step
-    if not shown:
-        c.text(62, y + 20, "no disks found", 20, MUTE)
-    more = len(snap.host.disks) - len(shown)
-    footer(c, snap, f"and {more} more, tap to go back" if more else "tap to go back")
-    return Page(c.image, [((0, 0, width, height), "overview")])
-
-
 def backups(width: int, height: int, snap: Snapshot, now: float) -> Page:
     c = Canvas(width, height)
     header(c, snap, "Backups", snap.host.name, now)

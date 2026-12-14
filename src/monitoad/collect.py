@@ -3,7 +3,8 @@
 It runs as the forced command of an SSH login, so a display with that login gets the
 numbers on the dashboard and nothing else. The API keys stay on the server.
 The only input it looks at is the SSH command: "app" prints this program file itself, for
-displays with self_update, and "history" prints the stored history. Anything else is ignored.
+displays with self_update, and "history" prints the stored history and folder sizes. Anything
+else is ignored. Root can also run it with the argument "folders", see folders.py.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import time
 from dataclasses import asdict, fields
 from pathlib import Path
 
-from . import backups, history, modules, probe, update, usage
+from . import backups, folders, history, modules, probe, update, usage
 from .config import ConfigError, load
 from .core import Monitor, Service, record
 from .modules import DOWN, UP, WARN, Reading, Row
@@ -56,6 +57,8 @@ def loads(text: str) -> tuple[probe.Host, list[Service]]:
             raise TransportError("the collector on the server has a different version")
         raw = _known(probe.Host, data["host"])
         raw["disks"] = [probe.Disk(**_known(probe.Disk, d)) for d in raw["disks"]]
+        if raw.get("drives") is not None:
+            raw["drives"] = [probe.Drive(**_known(probe.Drive, d)) for d in raw["drives"]]
         if raw.get("backups") is not None:
             raw["backups"] = [backups.Backup(**_known(backups.Backup, b)) for b in raw["backups"]]
         if raw.get("usage") is not None:
@@ -125,13 +128,16 @@ def collect(config_path: str) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:] == [folders.COMMAND]:
+        return folders.main()
     command = os.environ.get("SSH_ORIGINAL_COMMAND")
     if command == update.COMMAND and (path := update.own_file()):
         print(base64.b64encode(path.read_bytes()).decode())
         return 0
     try:
         if command == history.COMMAND:
-            print(json.dumps(Monitor(load(CONFIG)).store.read(), separators=(",", ":")))
+            stored = Monitor(load(CONFIG)).store.read()
+            print(json.dumps({**stored, "folders": folders.read()}, separators=(",", ":")))
             return 0
         print(collect(CONFIG))
         return 0

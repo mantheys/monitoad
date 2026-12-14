@@ -6,7 +6,7 @@ Point it at a server over SSH. It finds the services running there and shows the
 ![Overview page with sample data](docs/overview.png)
 
 *Sample data. Tap a service for its [detail page](docs/detail.png), a number for its own page
-([CPU](docs/cpu.png), [memory](docs/memory.png), [disks](docs/disks.png),
+([CPU](docs/cpu.png), [memory](docs/memory.png), [disks](docs/disks.png) and [each drive](docs/drive.png),
 [temperature](docs/temperature.png)), the backup line for [backups](docs/backups.png), or the top
 for the [system](docs/system.png) and [history](docs/history.png) pages.
 The top turns [red](docs/problem.png) when something is wrong.*
@@ -25,6 +25,8 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
   ran. One that failed, was skipped or is overdue turns the top of the screen red.
 - **Shows what uses the machine.** Memory and processor time for each service or container, every
   sensor, disk speeds, and failed system services. No root or Docker access is needed.
+- **Shows what fills a drive.** Two levels of folders with their sizes, if you allow the collector's
+  [daily job](docs/COLLECTOR.md#folder-sizes). Drives that are connected but not mounted are listed too.
 - **Remembers.** Graphs go back 7 days. Daily disk use is kept for 400 days and gives an estimate of when a
   disk is full.
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from

@@ -26,7 +26,7 @@ _ENV = "MONITOAD_APP"
 _TRY = """
 import sys
 from monitoad import __main__, config, display, touch
-from monitoad.ui import metrics, pages
+from monitoad.ui import drives, metrics, pages
 config.load(sys.argv[1] or None)
 pages.message(320, 240, "a", "b")
 """

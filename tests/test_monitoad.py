@@ -18,10 +18,10 @@ from unittest import mock
 
 from PIL import Image
 
-from monitoad import backups, collect, config, history, night, probe, touch, update, usage
+from monitoad import backups, collect, config, folders, history, night, probe, touch, update, usage
 from monitoad.core import Monitor, Sample, Service, Snapshot, problems
 from monitoad.modules import ALL, DOWN, UP, WARN, Reading
-from monitoad.ui import metrics, pages
+from monitoad.ui import drives, metrics, pages
 
 KEY = "test-key"
 
@@ -225,7 +225,7 @@ class Parsing(unittest.TestCase):
 
     def test_df_without_type_column(self):
         text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /mnt/my disk\n"
-        self.assertEqual(probe._parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50, 50, "/dev/sda1")])
+        self.assertEqual(probe.parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50, 50, "/dev/sda1")])
 
 
 DAY = 86400
@@ -499,6 +499,75 @@ class Usage(unittest.TestCase):
         self.assertEqual(pages.split_range("cpu-7d"), ("cpu", 7 * 86400))
 
 
+LSBLK = json.dumps({"blockdevices": [
+    {"name": "sda", "size": 2000, "type": "disk", "model": "Fast SSD ", "tran": "usb", "children": [
+        {"name": "sda1", "size": 1990, "type": "part", "fstype": "ext4", "label": "b1", "mountpoint": "/mnt/b1"}]},
+    {"name": "sdb", "size": 900, "type": "disk", "model": None, "tran": "usb", "children": [
+        {"name": "sdb1", "size": 10, "type": "part", "fstype": "vfat", "label": "EFI", "mountpoint": None},
+        {"name": "sdb2", "size": 890, "type": "part", "fstype": "exfat", "label": "SPARE", "mountpoint": None}]},
+    {"name": "sdc", "size": 900, "type": "disk", "children": [{"name": "sdc1", "size": 9, "type": "part", "fstype": "zfs_member"}]},
+    {"name": "sdd", "size": 900, "type": "disk", "fstype": "ext4", "mountpoint": "/mnt/whole"},
+    {"name": "zram0", "size": 900, "type": "disk"}, {"name": "sr0", "size": 900, "type": "rom"},
+]})  # fmt: skip
+
+
+class Folders(unittest.TestCase):
+    def test_drives(self):
+        drives_ = probe._parse_lsblk(LSBLK)
+        self.assertEqual([(d.name, d.idle) for d in drives_], [("sda", False), ("sdb", True), ("sdc", False), ("sdd", False)])
+        self.assertEqual((drives_[0].model, drives_[1].label), ("Fast SSD", "SPARE"))
+        self.assertIsNone(probe._parse_lsblk(""))
+
+    def test_scan(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, kb in (("big/one", 300), ("big/two\nlines", 100), ("big/one/deep", 50), ("small", 20)):
+                Path(d, name).mkdir(parents=True, exist_ok=True)
+                Path(d, name, "f").write_bytes(os.urandom(kb * 1024))
+            data = folders.check(json.loads(json.dumps(folders.scan([d]))))
+            top = data["mounts"][d]
+            self.assertEqual([f[0] for f in top], ["big", "small"])
+            self.assertEqual([f[0] for f in top[0][2]], ["one", "two?lines"])  # two levels, no line breaks
+            self.assertGreaterEqual(top[0][2][0][1], 350)
+            self.assertEqual(top[1][2], [])
+
+    def test_root_mount_and_many_folders(self):
+        text = "".join(f"{i}\t/d{i}\0" for i in range(1, 51)) + "7\t/d50/x\0" + "999\t/\0"
+        top = folders._tree("/", text)
+        self.assertEqual((len(top), top[0], top[-1]), (41, ["d50", 50, [["x", 7]]], [None, 55, []]))
+        folders.check({"time": 1, "mounts": {"/": top}})
+
+    def test_bad_file(self):
+        for bad in ("[]", '{"time": 1}', '{"time": 1, "mounts": {"/": [["a", "b", []]]}}'):
+            with self.assertRaises(ValueError):
+                folders.check(json.loads(bad))
+        self.assertIsNone(folders.read(Path("/nonexistent")))
+
+    def test_ssh_login_cannot_start_a_scan(self):
+        with mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "folders"}), mock.patch.object(sys, "argv", ["x"]):
+            with mock.patch.object(folders, "main") as scan, mock.patch.object(collect, "collect", return_value=""):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    collect.main()
+        scan.assert_not_called()
+
+    def test_pages(self):
+        host = probe.Host(disks=[probe.Disk("/mnt/b1", 10**7, 10**6, 10, 9 * 10**6, "/dev/sda1", "ext4"),
+                                 probe.Disk("/mnt/x-7d", 10**7, 10**6, 10)], drives=probe._parse_lsblk(LSBLK))  # fmt: skip
+        host, _ = collect.loads(collect.dumps(host, []))
+        snap = Snapshot(T0, host, [])
+        tree = [["data", 900, [[f"s{i}", 30] for i in range(30)]], ["b|c", 50, []], [None, 5, []]]
+        found = {"time": T0, "mounts": {"/mnt/b1": tree}}
+        page = drives.disks(1024, 768, snap, {}, T0)
+        self.assertEqual([t for _, t in page.targets], ["disk:/mnt/b1", "disk:/mnt/x-7d", "drive:sdb", "overview"])
+        page = drives.drive(1024, 768, snap, "disk:/mnt/b1", found, {}, T0)
+        self.assertEqual([t for _, t in page.targets], ["disk:/mnt/b1\ndata", "disk:/mnt/b1\nb|c", "disks"])
+        self.assertEqual((page.hit(100, 50), page.hit(800, 500)), ("disks", None))
+        for size in ((1024, 768), (800, 480)):
+            for target in ("disk:/mnt/b1\nb|c", "disk:/mnt/b1\ngone", "disk:/mnt/x-7d", "disk:/gone", "drive:sdb", "drive:gone"):
+                for f in (found, None):
+                    page = drives.drive(*size, snap, target, f, {}, T0)
+                    self.assertEqual(page.hit(5, 5), "disks")
+
+
 class Night(unittest.TestCase):
     def at(self, hour, minute=0):
         return time.mktime((2026, 1, 15, hour, minute, 0, 0, 0, -1))
@@ -707,7 +776,7 @@ class Screen(unittest.TestCase):
 
         for n in (0, 1, 30):
             host = probe.Host(disks=[probe.Disk(f"/mnt/{i}", 100, 50, 50) for i in range(n)])
-            page = pages.disks(800, 480, Snapshot(1, host, []), {"/mnt/0": (1, 10**7)}, 1)
+            page = drives.disks(800, 480, Snapshot(1, host, []), {"/mnt/0": (1, 10**7)}, 1)
             self.assertEqual(page.hit(5, 5), "overview")
 
     def test_history_with_gaps_or_nothing(self):

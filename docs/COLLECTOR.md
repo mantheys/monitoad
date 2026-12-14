@@ -40,6 +40,18 @@ under `[server]` in `/etc/monitoad/collector.toml`. An update keeps that line an
 The collector keeps the history in `/var/lib/monitoad/state/services.history`, well under 1 MB. Without a
 collector, the display keeps it next to its own state file.
 
+## Folder sizes
+
+Add the word `folders` to the install command to fill the page of each drive:
+`sh install-collector.sh 192.0.2.0/24 5900 folders`
+
+A systemd timer then measures two levels of folders on every mounted drive, once a day at 07:00
+with low priority. Only root can see every folder, so this one job runs as root. It has no
+network access and no right to change other accounts' files. Network drives are skipped.
+
+The display, and anyone who takes it, can then read the names of those folders, such as the
+home folders on the system disk. Later updates keep the job without the extra word.
+
 ## Let displays update themselves
 
 `monitoad-collect` holds all of monitoad. With `self_update = true` under `[server]`, a display
