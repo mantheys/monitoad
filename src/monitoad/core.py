@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import backups, modules, probe, transport
+from . import backups, history, modules, probe, transport, usage
 from .config import Config
 from .modules import DOWN, Module, Reading
 
@@ -16,6 +16,7 @@ from .modules import DOWN, Module, Reading
 _NOT_HTTP = {21, 22, 23, 25, 53, 110, 139, 143, 445, 465, 587, 993, 995, 1883, 2049, 3306, 5432, 6379, 22000, 27017}
 _MAX_SCAN = 40
 _HISTORY_S = 6 * 3600
+_GAP_S = 900
 
 
 @dataclass
@@ -78,6 +79,7 @@ def problems(snap: Snapshot, now: float) -> list[tuple[str, str]]:
     for b in snap.host.backups or []:
         if text := backups.problem(b, now, snap.host.uptime_s):
             out.append((text, "backups"))
+    out += [(f"{name} failed", "system") for name, _ in snap.host.failed or []]
     return out
 
 
@@ -91,6 +93,11 @@ class Monitor:
         self.watches: dict[str, Watch] = {}
         self.history: deque[Sample] = deque(maxlen=_HISTORY_S // cfg.interval)
         self.disk_start: dict[str, tuple[float, int]] = {}  # mount: first time and used KB seen
+        self.store = history.History(Path(cfg.state_file).expanduser().with_suffix(".history"))
+        self.long: dict = {"points": [], "disks": {}, "counts": {}}
+        self.long_read = 0.0
+        self.rates = usage.Rates()
+        self.answers: dict[str, deque[tuple[float, float | None]]] = {}  # service: time, seconds it took
         self.clock_offset = 0.0  # server time minus ours: old displays often have no working clock
         self.last = Snapshot(0, probe.Host(), [])
 
@@ -165,15 +172,50 @@ class Monitor:
             self.clock_offset = offset if abs(offset) > 5 else 0.0
         for b in host.backups or []:
             b.name = self.cfg.backup_names.get(b.name, b.name)
+        if host.failed:
+            ignored = {u.removesuffix(".service") for u in self.cfg.ignore_units}
+            host.failed = [u for u in host.failed if u[0] not in ignored]
         now = self.now()
         for s in services:
             s.watch = self.watches.setdefault(s.module.id, Watch(now))
             s.watch.update(s.reading.state == DOWN, now)
+            log = self.answers.setdefault(s.module.id, deque(maxlen=_HISTORY_S // self.cfg.interval))
+            log.append((now, None if s.reading.state == DOWN else s.seconds))
+        if host.usage and self.last.host.usage:
+            self.rates = usage.rates(self.last.host.usage, host.usage)
         for d in host.disks:
             self.disk_start.setdefault(d.mount, (now, d.used_kb))
         self.history.append(_sample(now, host))
         self.last = Snapshot(now, host, services)
+        if not self.cfg.collector:
+            record(self.store, now, host, services)
+        if not self.long_read or time.monotonic() - self.long_read > history.BUCKET_S:
+            self._read_long()
         return self.last
+
+    def _read_long(self) -> None:
+        try:
+            if self.cfg.collector:
+                self.long = history.check(json.loads(transport.run(self.cfg, "", 45, history.COMMAND)))
+            else:
+                self.long = self.store.read()
+        except (transport.TransportError, ValueError, OSError):
+            return  # keep what we have; an older collector answers with a reading
+        finally:
+            self.long_read = time.monotonic()
+
+    def samples(self, seconds: float) -> list[Sample]:
+        """Our own fine samples, with the stored ones before them and gaps marked."""
+        recent = list(self.history)
+        first = recent[0].ts if recent else float("inf")
+        since = self.now() - seconds
+        old = [Sample(*p) for p in self.long["points"] if p[0] < first]
+        out: list[Sample] = []
+        for s in (s for s in old + recent if s.ts >= since):
+            if out and s.ts - out[-1].ts > _GAP_S:
+                out.append(Sample((s.ts + out[-1].ts) / 2))
+            out.append(s)
+        return out
 
     def fetch(self) -> tuple[probe.Host, list[Service]]:
         """One reading of the server, without history."""
@@ -214,7 +256,8 @@ class Monitor:
         for m in self.mods:
             if m.id not in self.found and self.cfg.service(m.id).expect:
                 services.append(Service(m, None, Reading(DOWN, "not found")))
-        return probe.parse_host(sections), services
+        known = [(m.name, m.processes) for m in modules.ALL if m.processes]
+        return probe.parse_host(sections, known), services
 
     def now(self) -> float:
         return time.time() + self.clock_offset
@@ -227,6 +270,13 @@ def _sample(ts: float, h: probe.Host) -> Sample:
         100 * (1 - h.mem_available_kb / h.mem_total_kb) if h.mem_total_kb else None,
         h.temp_c,
     )
+
+
+def record(store: history.History, now: float, h: probe.Host, services: list[Service]) -> None:
+    s = _sample(now, h)
+    disks = {d.mount: [d.used_kb, d.size_kb] for d in h.disks}
+    counts = {s.module.id: s.reading.total for s in services if s.reading.total is not None}
+    store.add(now, (s.cpu, s.mem, s.temp), disks, counts)
 
 
 def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:

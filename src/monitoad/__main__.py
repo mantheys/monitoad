@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__, config, night, transport, update
 from .core import Monitor
-from .ui import pages
+from .ui import metrics, pages
 
 RESCAN_S = 900
 
@@ -58,15 +58,28 @@ class App:
         snap = self.mon.last
         if not self.ready:
             return pages.message(width, height, "Connecting to server", self.problem)
-        if self.page_id == "history":
-            return pages.history(width, height, snap, self.mon.history, self.mon.now())
+        base, seconds = pages.split_range(self.page_id)
+        now = self.mon.now()
+        if base == "history":
+            return pages.history(width, height, snap, self.mon.samples(seconds), now, self.page_id)
+        if base == "cpu":
+            return metrics.cpu(width, height, snap, self.mon.samples(seconds), self.mon.rates, now, self.page_id)
+        if base == "memory":
+            return metrics.memory(width, height, snap, self.mon.samples(seconds), now, self.page_id)
+        if base == "temperature":
+            return metrics.temperature(width, height, snap, self.mon.samples(seconds), now, self.page_id)
+        if self.page_id == "system":
+            return pages.system(width, height, snap, now, self.mon.rates.net)
         if self.page_id == "disks":
-            return pages.disks(width, height, snap, self.mon.disk_start, self.mon.now())
+            return pages.disks(width, height, snap, self.mon.disk_start, self.mon.now(), self.mon.long["disks"], self.mon.rates.disks)
         if self.page_id == "backups":
             return pages.backups(width, height, snap, self.mon.now())
         for s in snap.services:
             if s.module.id == self.page_id:
-                return pages.detail(width, height, snap, s, self.mon.now())
+                return pages.detail(
+                    width, height, snap, s, now, list(self.mon.answers.get(s.module.id, ())),
+                    self.mon.long["counts"].get(s.module.id), self.mon.rates.groups.get(s.module.name),
+                )  # fmt: skip
         return pages.overview(width, height, snap, self.mon.now())
 
     def stop(self, *_) -> None:
@@ -146,7 +159,7 @@ def main() -> int:
     sub.add_parser("detect", help="print the services found, then exit")
     png = sub.add_parser("png", help="draw one page to a PNG file")
     png.add_argument("file")
-    png.add_argument("--page", default="overview", help="overview, history, disks, backups or a module id")
+    png.add_argument("--page", default="overview", help="overview, cpu, memory, disks, temperature, history, backups, system or a module id; -24h or -7d for longer graphs")
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:
@@ -161,7 +174,7 @@ def main() -> int:
             if not found:
                 print("no known service found", file=sys.stderr)
             return 0
-        if app.mon.refresh().error:
+        if app.mon.refresh().error or (not time.sleep(2) and app.mon.refresh().error):  # speeds need two readings
             raise transport.TransportError(app.mon.last.error)
         app.ready, app.page_id = True, args.page
         app.draw(*args.size).image.save(args.file)

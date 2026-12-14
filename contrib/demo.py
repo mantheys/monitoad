@@ -4,10 +4,10 @@ import math
 import sys
 import time
 
-from monitoad import backups, probe
+from monitoad import backups, probe, usage
 from monitoad.core import Sample, Service, Snapshot, Watch
 from monitoad.modules import ALL, Response
-from monitoad.ui import pages
+from monitoad.ui import metrics, pages
 
 NOW = time.mktime((2026, 1, 15, 20, 15, 0, 0, 0, -1))
 
@@ -20,12 +20,12 @@ ANSWERS = {
     "immich": {
         "ping": ok('{"res":"pong"}'),
         "version": ok('{"major":3,"minor":0,"patch":0}'),
-        "stats": ok('{"photos":18250,"videos":940,"usage":322122547200}'),
+        "stats": ok('{"photos":18250,"videos":940,"usage":322122547200,"usagePhotos":118111600640,"usageVideos":204010946560}'),
         "storage": ok('{"diskUsagePercentage":46,"diskSizeRaw":2000398934016}'),
     },
     "paperless": {
         "login": ok("Paperless-ngx"),
-        "stats": ok('{"documents_total":1204,"documents_inbox":3}'),
+        "stats": ok('{"documents_total":1204,"documents_inbox":3,"tag_count":24,"correspondent_count":61}'),
         "status": ok('{"tasks":{"redis_status":"OK","celery_status":"OK"}}'),
     },
     "syncthing": {
@@ -33,6 +33,9 @@ ANSWERS = {
         "status": ok('{"uptime":432000}'),
         "completion": ok('{"needBytes":73400320,"needItems":12,"globalBytes":85899345920}'),
         "connections": ok('{"connections":{"a":{"connected":true},"b":{"connected":false}}}'),
+        "folders": ok('{"a":{},"b":{},"c":{}}'),
+        "devices": ok('[{"deviceID":"a","name":"laptop"},{"deviceID":"b","name":"phone"}]'),
+        "seen": ok('{"b":{"lastSeen":"2026-01-14T21:03:00Z"}}'),
         "errors": ok('{"errors":null}'),
     },
 }
@@ -48,8 +51,22 @@ JOBS = [
 FAILED = backups.Backup("offsite-backup", "Weekly copy to another house", result="exit-code", code=1,
                         start=int(NOW - 14 * H), end=int(NOW - 14 * H + 60), next=int(NOW + 6 * DAY), period=7 * DAY)  # fmt: skip
 
+MB = 1024
+USE = usage.Usage(
+    "Intel Core i5-8250U", 3400, [],
+    {"Cached": 8 * 2**20, "Buffers": 200 * MB, "SReclaimable": 400 * MB, "Shmem": 100 * MB, "SwapTotal": 4 * 2**20, "SwapFree": 4 * 2**20 - 90 * MB},
+    [["Processor", 47, 100], ["Core 0", 45, 100], ["Core 1", 47, 100], ["Core 2", 44, 100], ["Core 3", 46, 100], ["NVMe drive", 39, 80]],
+    [["Fan 1", 1150]], {}, [],
+    [usage.Group("Immich", 2150 * MB, 0, 432000), usage.Group("Paperless-ngx", 690 * MB, 0, 90000), usage.Group("postgres", 310 * MB),
+     usage.Group("Syncthing", 120 * MB, 0, 432000), usage.Group("docker", 80 * MB), usage.Group("login sessions", 22 * MB)],
+)  # fmt: skip
+RATES = usage.Rates(
+    21.4, [38, 12, 24, 9, 31, 8, 18, 27], {"Immich": 96.0, "Paperless-ngx": 31.5, "Syncthing": 12.2, "postgres": 6.1, "docker": 1.9, "login sessions": 0.8},
+    {"nvme0n1p2": (410e3, 2.3e6), "sda1": (38e6, 0)}, (1.2e6, 310e3),
+)  # fmt: skip
+
 host = probe.Host(
-    name="homeserver", uptime_s=1234567, load=(0.42, 0.38, 0.35), nproc=4,
+    name="homeserver", uptime_s=1234567, load=(0.42, 0.38, 0.35), nproc=8, os="Debian GNU/Linux 13 (trixie)", kernel="6.12.0-amd64", failed=[], usage=USE,
     mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
     disks=[probe.Disk("/", 244140625, 92773437, 38, 138900000, "/dev/nvme0n1p2", "ext4"),
      probe.Disk("/srv/media", 1953125000, 1425781250, 73, 527300000, "/dev/sda1", "xfs")],
@@ -60,7 +77,9 @@ snap = Snapshot(NOW, host, [
 ])  # fmt: skip
 out = sys.argv[1]
 pages.overview(1024, 768, snap, NOW).image.save(f"{out}/overview.png")
-pages.detail(1024, 768, snap, snap.services[0], NOW).image.save(f"{out}/detail.png")
+today = int(NOW // DAY)
+answers = [(NOW - 20 * i, 0.022 + 0.008 * math.sin(i / 40) + (0.06 if i % 300 == 7 else 0)) for i in range(1000, -1, -1)]
+pages.detail(1024, 768, snap, snap.services[0], NOW, answers, [[today - 30, 18410]], 96.0).image.save(f"{out}/detail.png")
 
 samples = [
     Sample(NOW - 60 * i, 12 + 9 * math.sin(i / 25) + (45 if 120 < i < 150 else 0), 31 + i / 60, 46 + 4 * math.sin(i / 25))
@@ -69,7 +88,12 @@ samples = [
 samples[200:212] = [Sample(s.ts) for s in samples[200:212]]
 pages.history(1024, 768, snap, samples, NOW).image.save(f"{out}/history.png")
 start = {"/": (NOW - 18000, 92773437), "/srv/media": (NOW - 18000, 1423000000)}
-pages.disks(1024, 768, snap, start, NOW).image.save(f"{out}/disks.png")
+stored = {"/srv/media": [[today - 30 + i, 1425781250 - (30 - i) * 4200000, 1953125000] for i in range(30)]}
+pages.disks(1024, 768, snap, start, NOW, stored, RATES.disks).image.save(f"{out}/disks.png")
+metrics.cpu(1024, 768, snap, samples, RATES, NOW).image.save(f"{out}/cpu.png")
+metrics.memory(1024, 768, snap, samples, NOW).image.save(f"{out}/memory.png")
+metrics.temperature(1024, 768, snap, samples, NOW).image.save(f"{out}/temperature.png")
+pages.system(1024, 768, snap, NOW, RATES.net).image.save(f"{out}/system.png")
 host.backups = [*JOBS, FAILED]
 pages.overview(1024, 768, snap, NOW).image.save(f"{out}/problem.png")
 pages.backups(1024, 768, snap, NOW).image.save(f"{out}/backups.png")

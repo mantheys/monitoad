@@ -5,8 +5,10 @@ Point it at a server over SSH. It finds the services running there and shows the
 
 ![Overview page with sample data](docs/overview.png)
 
-*Sample data. Tap a service for its [detail page](docs/detail.png), or the rest for
-[disks](docs/disks.png), [backups](docs/backups.png) and [history graphs](docs/history.png).
+*Sample data. Tap a service for its [detail page](docs/detail.png), a number for its own page
+([CPU](docs/cpu.png), [memory](docs/memory.png), [disks](docs/disks.png),
+[temperature](docs/temperature.png)), the backup line for [backups](docs/backups.png), or the top
+for the [system](docs/system.png) and [history](docs/history.png) pages.
 The top turns [red](docs/problem.png) when something is wrong.*
 
 **Status: early.** Detection and up/down status work against one real server running Immich,
@@ -21,6 +23,10 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
   [collector](docs/COLLECTOR.md) keeps the API keys off the display.
 - **Watches your backups.** It finds systemd timers named like a backup and shows when each last
   ran. One that failed, was skipped or is overdue turns the top of the screen red.
+- **Shows what uses the machine.** Memory and processor time for each service or container, every
+  sensor, disk speeds, and failed system services. No root or Docker access is needed.
+- **Remembers.** Graphs go back 7 days. Daily disk use is kept for 400 days and gives an estimate of when a
+  disk is full.
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
   `/dev/input`. It uses Python and Pillow, and about 30 MB of memory.
 - **Dims in two steps**, evening and night, at fixed times or following the sun, if the screen has a backlight Linux can control. A tap wakes it.
@@ -31,7 +37,10 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
 
 - It knows three services so far. If you have a browser on the display,
   [Homepage](https://github.com/gethomepage/homepage) supports far more.
-- It sends no alerts, and its history covers only the last six hours, in memory. Use [Beszel](https://github.com/henrygd/beszel) for that.
+- It sends no alerts. Use [Beszel](https://github.com/henrygd/beszel) for that.
+- It records history only while a display is reading, so a switched-off display leaves a gap.
+- Memory per service needs control groups v2 on the server, as current distributions have.
+- A service that was stopped by hand and shows as failed for that reason alone is not reported.
 - For Syncthing it reads the overall sync state, not the errors of single folders.
 - It sees only backups started by systemd timers, not cron. "OK" means the command reported
   success, so still test restoring. It cannot tell that a timer was removed unless you list it in

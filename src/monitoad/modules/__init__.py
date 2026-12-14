@@ -27,12 +27,14 @@ class Reading:
     state: str
     summary: str = ""  # short text on the overview
     rows: list[Row] = field(default_factory=list)
+    total: int | None = None  # what the service holds, such as documents: its growth is shown
 
 
 class Module:
     id: str
     name: str
     default_ports: tuple[int, ...] = ()
+    processes: str = ""  # pattern for command lines that belong to it, for its memory and CPU use
     key_hint: str = ""  # what an API key would add, shown on the detail page
 
     #: A request that needs no login and that only this service answers in a known way.

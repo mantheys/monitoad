@@ -10,7 +10,7 @@ the dashboard shows. The display's SSH login can run it and nothing else.
 |---|---|---|
 | Installed on the server | Nothing | One file, one account, one config folder |
 | API keys are on | The display | The server |
-| A stolen display can | Run commands as the SSH account, use the keys | Read the dashboard's numbers and monitoad's own code, from your network only |
+| A stolen display can | Run commands as the SSH account, use the keys | Read the dashboard's numbers, their history and monitoad's own code, from your network only |
 
 ## Set it up
 
@@ -34,6 +34,11 @@ ssh_options = ["-i", "/etc/monitoad/display"]
 
 To name the backup timers to watch, add a line such as `backup_timers = ["nas-backup.timer"]`
 under `[server]` in `/etc/monitoad/collector.toml`. An update keeps that line and nothing else.
+
+## History
+
+The collector keeps the history in `/var/lib/monitoad/state/services.history`, well under 1 MB. Without a
+collector, the display keeps it next to its own state file.
 
 ## Let displays update themselves
 

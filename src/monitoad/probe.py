@@ -13,7 +13,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import backups
+from . import backups, usage
 
 MAX_BODY = 65536
 
@@ -32,6 +32,21 @@ for h in /sys/class/hwmon/hwmon*; do
   esac
 done
 cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null
+"""
+
+_SYSTEM_SCRIPT = r"""
+mark system
+(. /etc/os-release && echo "os=$PRETTY_NAME") 2>/dev/null
+echo "kernel=$(uname -r)"
+[ -e /run/reboot-required ] && echo reboot=file
+ls -1v /boot/vmlinuz-* 2>/dev/null | sed 's/.*vmlinuz-/image=/' | grep -v rescue
+if command -v systemctl >/dev/null; then
+  echo systemd=yes
+  systemctl list-units --failed --no-legend --plain </dev/null 2>/dev/null | awk '{print $1}' | while read -r u; do
+    echo "unit=$u"
+    systemctl show -p Description,ExecMainStatus -- "$u" </dev/null
+  done
+fi
 """
 
 _LISTEN_SCRIPT = r"""
@@ -99,6 +114,11 @@ class Host:
     mem_available_kb: int = 0
     temp_c: int | None = None
     disks: list[Disk] = field(default_factory=list)
+    os: str = ""
+    kernel: str = ""
+    reboot: bool = False  # an update waits for a restart
+    failed: list[list[str]] | None = None  # [unit, description]; None: no systemd, or an older collector
+    usage: usage.Usage | None = None  # None: an older collector
     backups: list[backups.Backup] | None = None  # None: an older collector that does not read them
 
 
@@ -120,7 +140,7 @@ class Script:
         self._parts = [f"LC_ALL=C; export LC_ALL\nmark() {{ printf '\\n@@{self.token} %s\\n' \"$1\"; }}\n"]
 
     def host(self, backup_timers: list[str]) -> None:
-        self._parts.append(_HOST_SCRIPT + backups.script(backup_timers))
+        self._parts.append(_HOST_SCRIPT + _SYSTEM_SCRIPT + usage.SCRIPT + backups.script(backup_timers))
 
     def listeners(self) -> None:
         self._parts.append(_LISTEN_SCRIPT)
@@ -172,7 +192,7 @@ def parse_response(raw: str) -> Response:
     return Response(int(m.group(1)), headers, body.strip())
 
 
-def parse_host(sections: dict[str, str]) -> Host:
+def parse_host(sections: dict[str, str], known: list[tuple[str, str]]) -> Host:
     h = Host()
     h.name = sections.get("host", "").strip() or h.name
     if (now := sections.get("time", "").strip()).isdigit():
@@ -192,7 +212,27 @@ def parse_host(sections: dict[str, str]) -> Host:
         h.temp_c = round(max(temps) / 1000)
     h.disks = _parse_df(sections.get("disks", ""))
     h.backups = backups.parse(sections.get("backups", ""))
+    _parse_system(h, sections.get("system", ""))
+    h.usage = usage.parse(sections, known)
     return h
+
+
+def _parse_system(h: Host, text: str) -> None:
+    head, *units = re.split(r"^unit=", text, flags=re.M)
+    pairs = re.findall(r"^(\w+)=(.*)$", head, re.M)
+    facts, images = dict(pairs), [v for k, v in pairs if k == "image"]
+    h.os, h.kernel = facts.get("os", ""), facts.get("kernel", "")
+    h.reboot = "reboot" in facts or (h.kernel in images and images[-1] != h.kernel)
+    if "systemd" not in facts:
+        return
+    h.failed = []
+    known = {b.name for b in h.backups or []}  # these have their own page
+    for block in units:
+        name, _, rest = block.partition("\n")
+        about = dict(re.findall(r"^(\w+)=(.*)$", rest, re.M))
+        # 143 is SIGTERM: somebody stopped it, and the program did not answer with success.
+        if about.get("ExecMainStatus") != "143" and name.removesuffix(".service") not in known:
+            h.failed.append([name.removesuffix(".service"), about.get("Description", "")])
 
 
 def _parse_df(text: str) -> list[Disk]:

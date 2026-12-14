@@ -11,6 +11,7 @@ class Example(Module):
     id = "example"
     name = "Example"
     default_ports = (1234,)
+    processes = r"^example-server"          # its command lines, for memory and CPU use
     key_hint = "item counts"
     signature = Request("/api/ping")
 
@@ -26,7 +27,7 @@ class Example(Module):
     def read(self, r, has_key):              # state, overview text, detail rows
         stats = r["stats"].obj() if has_key else {}
         rows = [Row("Items", str(stats["items"]))] if "items" in stats else []
-        return Reading(UP if self.matches(r["ping"]) else WARN, "", rows)
+        return Reading(UP if self.matches(r["ping"]) else WARN, "", rows, stats.get("items"))
 ```
 
 ## Rules
@@ -36,5 +37,7 @@ class Example(Module):
 - `Response.obj()` returns `{}` for errors and non-JSON, so read fields with `.get()`.
 - A service that does not answer at all is shown as down without calling `read()`.
 - Give slow or expensive requests `every=300`, so a good answer is reused for five minutes.
-- Show no personal data: counts, not names, titles or file paths.
+- Show no personal data: counts, not user names, titles or file paths. Device names are fine.
+- The last value of `Reading` is an optional total. Its change over the last 30 days is shown.
+- Do not request settings that can hold passwords, even if you would not show them.
 - Add fake answers for the service to `tests/test_monitoad.py`.

@@ -2,8 +2,8 @@
 
 It runs as the forced command of an SSH login, so a display with that login gets the
 numbers on the dashboard and nothing else. The API keys stay on the server.
-The only input it looks at is the SSH command "app", which prints this program file itself,
-for displays with self_update. Anything else is ignored.
+The only input it looks at is the SSH command: "app" prints this program file itself, for
+displays with self_update, and "history" prints the stored history. Anything else is ignored.
 """
 
 from __future__ import annotations
@@ -16,9 +16,9 @@ import time
 from dataclasses import asdict, fields
 from pathlib import Path
 
-from . import backups, modules, probe, update
+from . import backups, history, modules, probe, update, usage
 from .config import ConfigError, load
-from .core import Monitor, Service
+from .core import Monitor, Service, record
 from .modules import DOWN, UP, WARN, Reading, Row
 from .transport import TransportError
 
@@ -40,6 +40,7 @@ def dumps(host: probe.Host, services: list[Service]) -> str:
                 "summary": s.reading.summary,
                 "rows": [[r.label, r.value, r.state] for r in s.reading.rows],
                 "seconds": s.seconds,
+                "total": s.reading.total,
                 "has_key": s.has_key,
             }
             for s in services
@@ -57,6 +58,9 @@ def loads(text: str) -> tuple[probe.Host, list[Service]]:
         raw["disks"] = [probe.Disk(**_known(probe.Disk, d)) for d in raw["disks"]]
         if raw.get("backups") is not None:
             raw["backups"] = [backups.Backup(**_known(backups.Backup, b)) for b in raw["backups"]]
+        if raw.get("usage") is not None:
+            raw["usage"] = usage.Usage(**_known(usage.Usage, raw["usage"]))
+            raw["usage"].groups = [usage.Group(**_known(usage.Group, g)) for g in raw["usage"].groups]
         return probe.Host(**raw), [_service(s) for s in data["services"]]
     except (ValueError, TypeError, KeyError, AttributeError) as e:
         raise TransportError("the server did not answer like monitoad-collect") from e
@@ -76,8 +80,9 @@ def _service(s: dict) -> Service:
     state = s["state"] if s["state"] in (UP, WARN, DOWN) else WARN
     rows = [Row(str(label), str(value), str(color)) for label, value, color in s["rows"]]
     seconds = None if s["seconds"] is None else float(s["seconds"])
+    total = s.get("total") if isinstance(s.get("total"), int) else None
     url = None if s["url"] is None else str(s["url"])
-    return Service(module, url, Reading(state, str(s["summary"]), rows), seconds, bool(s["has_key"]))
+    return Service(module, url, Reading(state, str(s["summary"]), rows, total), seconds, bool(s["has_key"]))
 
 
 def collect(config_path: str) -> str:
@@ -87,6 +92,7 @@ def collect(config_path: str) -> str:
     mon = Monitor(cfg)
     path = Path(cfg.state_file).expanduser().with_suffix(".collector")
     scan_ts = 0.0
+    old: dict = {}
     try:
         old = json.loads(path.read_text())
         scan_ts = float(old["scan_ts"])
@@ -98,10 +104,15 @@ def collect(config_path: str) -> str:
     if not 0 <= time.time() - scan_ts < RESCAN_S:
         mon.detect()
         scan_ts = time.time()
-    out = dumps(*mon.fetch())
+    host, services = mon.fetch()
+    out = dumps(host, services)
+    bucket = old.get("bucket")
+    mon.store.bucket = bucket if isinstance(bucket, dict) else None
+    record(mon.store, host.time or time.time(), host, services)
     state = {
         "scan_ts": scan_ts,
         "found": mon.found,
+        "bucket": mon.store.bucket,
         "cache": [[m, n, ts, asdict(r)] for (m, n), (ts, r) in mon.cache.items()],
     }
     tmp = path.with_suffix(f".{os.getpid()}")
@@ -114,10 +125,14 @@ def collect(config_path: str) -> str:
 
 
 def main() -> int:
-    if os.environ.get("SSH_ORIGINAL_COMMAND") == update.COMMAND and (path := update.own_file()):
+    command = os.environ.get("SSH_ORIGINAL_COMMAND")
+    if command == update.COMMAND and (path := update.own_file()):
         print(base64.b64encode(path.read_bytes()).decode())
         return 0
     try:
+        if command == history.COMMAND:
+            print(json.dumps(Monitor(load(CONFIG)).store.read(), separators=(",", ":")))
+            return 0
         print(collect(CONFIG))
         return 0
     except (ConfigError, TransportError) as e:

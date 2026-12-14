@@ -8,6 +8,7 @@ class Syncthing(Module):
     id = "syncthing"
     name = "Syncthing"
     default_ports = (8384,)
+    processes = r"^(\S*/)?syncthing( |$)"
     key_hint = "sync progress and connected devices"
     signature = Request("/rest/noauth/health")
 
@@ -22,6 +23,9 @@ class Syncthing(Module):
             reqs["status"] = Request("/rest/system/status", auth)
             reqs["completion"] = Request("/rest/db/completion", auth)
             reqs["connections"] = Request("/rest/system/connections", auth)
+            reqs["folders"] = Request("/rest/stats/folder", auth)  # the folder config can hold passwords
+            reqs["devices"] = Request("/rest/config/devices", auth, every=300)
+            reqs["seen"] = Request("/rest/stats/device", auth)
             reqs["errors"] = Request("/rest/system/error", auth)
         return reqs
 
@@ -38,10 +42,15 @@ class Syncthing(Module):
                 done = need == 0 and c.get("needItems", 0) == 0
                 summary = "in sync" if done else f"{size(need)} to sync"
                 rows.append(Row("Sync", summary, UP if done else ""))
-                rows.append(Row("Synced data", size(c.get("globalBytes", 0))))
+                files = c.get("globalItems")
+                held = size(c.get("globalBytes", 0))
+                rows.append(Row("Synced data", f"{held} in {count(files)} items" if files else held))
+            if folders := r["folders"].obj():
+                rows.append(Row("Folders", count(len(folders))))
             if c := r["connections"].obj().get("connections"):
                 on = sum(1 for d in c.values() if d.get("connected"))
                 rows.append(Row("Devices online", f"{on} of {len(c)}"))
+                rows += _devices(c, r["devices"].json() if r["devices"].ok else None, r["seen"].obj())
             if up := r["status"].obj().get("uptime"):
                 rows.append(Row("Running for", duration(up)))
             if errors := r["errors"].obj().get("errors"):
@@ -50,3 +59,15 @@ class Syncthing(Module):
             if bad := key_problem([r["status"], r["completion"]]):
                 rows.append(bad)
         return Reading(state, summary, rows)
+
+
+def _devices(connections: dict, devices: object, seen: dict) -> list[Row]:
+    """One row for each other device: online, or the day it was last here."""
+    names = {d.get("deviceID"): d.get("name") for d in devices} if isinstance(devices, list) else {}
+    rows = []
+    for key, c in list(connections.items())[:4]:
+        last = str((seen.get(key) or {}).get("lastSeen", ""))[:10]
+        known = last and not last.startswith("1970")
+        value = "online" if c.get("connected") else f"last seen {last}" if known else "never seen"
+        rows.append(Row(f"  {names.get(key) or key[:7]}", value, UP if c.get("connected") else ""))
+    return rows

@@ -7,7 +7,9 @@
    missing, every other port is tried once per start.
 2. **Refresh**, every 20 seconds. One script reads host metrics from `/proc` and `/sys` and
    makes every module's HTTP requests with `curl` on the server.
-3. **Draw.** Pillow draws the current page, and the raw pixels go to the framebuffer.
+3. **Remember.** Five-minute averages and one disk reading a day go to one small file, on the
+   server with the collector, else on the display. It is written every five minutes.
+4. **Draw.** Pillow draws the current page, and the raw pixels go to the framebuffer.
 
 ## Decisions
 

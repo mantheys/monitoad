@@ -18,10 +18,10 @@ from unittest import mock
 
 from PIL import Image
 
-from monitoad import backups, collect, config, night, probe, touch, update
-from monitoad.core import Monitor, Snapshot, problems
-from monitoad.modules import DOWN, UP, WARN
-from monitoad.ui import pages
+from monitoad import backups, collect, config, history, night, probe, touch, update, usage
+from monitoad.core import Monitor, Sample, Service, Snapshot, problems
+from monitoad.modules import ALL, DOWN, UP, WARN, Reading
+from monitoad.ui import metrics, pages
 
 KEY = "test-key"
 
@@ -323,12 +323,180 @@ class Backups(unittest.TestCase):
         host, _ = collect.loads(json.dumps(old))
         self.assertIsNone(host.backups)
         page = pages.overview(1024, 768, Snapshot(T0, host, []), T0)
-        self.assertIsNone(page.hit(100, 50))
+        self.assertEqual(page.hit(100, 50), "system")
+        self.assertEqual(host.usage, None)
 
     def test_one_missed_refresh_raises_no_banner(self):
         snap = Snapshot(T0, probe.Host(), [], "timed out")
         self.assertEqual(problems(snap, T0 + 30), [])
         self.assertEqual(len(problems(snap, T0 + 120)), 1)
+
+
+class History(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name, "s", "x.history")
+        self.store = history.History(self.path)
+
+    def add(self, ts, cpu=10.0, used=100, total=5):
+        self.store.add(ts, (cpu, 50.0, None), {"/": [used, 1000]}, {"immich": total})
+
+    def test_averages_and_daily_numbers(self):
+        day = 20000 * 86400
+        self.add(day, 10)
+        self.add(day + 20, 20)
+        self.assertFalse(self.path.exists())
+        self.add(day + 300, 30, used=110)
+        self.add(day + 600, 30, used=120, total=7)
+        self.add(day + 86400)
+        data = self.store.read()
+        self.assertEqual(data["points"], [[day, 15.0, 50.0, None], [day + 300, 30.0, 50.0, None], [day + 600, 30.0, 50.0, None]])
+        self.assertEqual(data["disks"], {"/": [[20000, 120, 1000]]})
+        self.assertEqual(data["counts"], {"immich": [[20000, 7]]})
+
+    def test_old_points_go_and_days_stay(self):
+        day = 20000 * 86400
+        for d in (0, 5, 8, 9):
+            self.add(day + d * 86400)
+        data = self.store.read()
+        self.assertEqual([p[0] for p in data["points"]], [day + 5 * 86400, day + 8 * 86400])
+        self.assertEqual([d[0] for d in data["disks"]["/"]], [20000, 20005, 20008])
+
+    def test_clock_going_back_loses_nothing(self):
+        for ts in (900000, 900300, 0, 300):
+            self.add(ts)
+        self.assertEqual([p[0] for p in self.store.read()["points"]], [900000, 900300])
+
+    def test_damaged_file_is_set_aside(self):
+        self.path.parent.mkdir()
+        self.path.write_text('{"points": [[1, 2]]}')
+        self.assertEqual(self.store.read()["points"], [])
+        self.assertTrue(self.path.with_suffix(".damaged").exists())
+
+    def test_when_a_disk_is_full(self):
+        now = 20010 * 86400 + 50
+        days = [[20000 + i, 100 + 10 * i, 1000] for i in range(10)]
+        self.assertAlmostEqual(history.days_left(days, 300, 1000, now), 30)
+        self.assertEqual(history.change(days, 200, 1000, now), (100, 10))
+        self.assertIsNone(history.days_left(days[:6], 300, 1000, now))  # too short
+        self.assertIsNone(history.days_left([[d, 900 - u, s] for d, u, s in days], 300, 1000, now))  # shrinks
+        self.assertIsNone(history.days_left(days, 300, 2000, now))  # another size
+        self.assertEqual(history.added([[20000, 5], [20010, 9]], 12, now), (7, 10))
+        self.assertIsNone(history.added([[20010, 9]], 12, now))
+
+    def test_collector_keeps_it_and_display_merges_it(self):
+        conf = self.path.parent.parent / "c.toml"
+        conf.write_text(f'[server]\nstate_file = "{self.path.with_suffix(".json")}"\n[services.immich]\nenabled = false\n'
+                        "[services.paperless]\nenabled = false\n[services.syncthing]\nenabled = false\n")  # fmt: skip
+        collect.collect(str(conf))
+        state = self.path.with_suffix(".collector")
+        old = json.loads(state.read_text())
+        old["bucket"]["start"] -= 1200
+        state.write_text(json.dumps(old))
+        collect.collect(str(conf))
+        with mock.patch.object(collect, "CONFIG", str(conf)), mock.patch.dict(os.environ, {"SSH_ORIGINAL_COMMAND": "history"}):
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(collect.main(), 0)
+        answer = out.getvalue()
+        self.assertEqual(len(history.check(json.loads(answer))["points"]), 1)
+        cfg = config.load(str(conf))
+        cfg.collector = True
+        mon = Monitor(cfg)
+        with mock.patch("monitoad.transport.run", return_value=answer):
+            mon._read_long()
+        ts = mon.long["points"][0][0]
+        mon.history.append(Sample(ts + 1000, 1, 1, 1))
+        with mock.patch.object(mon, "now", return_value=ts + 1001):
+            self.assertEqual([s.cpu is None for s in mon.samples(86400)], [False, True, False])  # a gap between them
+        with mock.patch("monitoad.transport.run", return_value=collect.dumps(probe.Host(), [])):
+            mon._read_long()  # an older collector: keep what we have
+        self.assertEqual(len(mon.long["points"]), 1)
+
+
+SECTIONS = {
+    "cpuinfo": "model name\t: Intel(R) Xeon(R) CPU E5 @ 2.70GHz\ncpu MHz\t: 1200.0\ncpu MHz\t: 2300.4\n",
+    "stat": "cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 0 400 0 0 0 0 0 0\ncpu1 0 0 100 400 0 0 0 0 0 0\n",
+    "meminfo": "MemTotal: 1000 kB\nCached: 300 kB\nSwapTotal: 50 kB\nSwapFree: 40 kB\n",
+    "sensors": "temp1|coretemp|Package id 0|51000|79000|99000\ntemp2|coretemp|Core 0|48000|79000|\n"
+               "temp1|radeon||55000||120000\ntemp9|x||garbage||\nfan1|applesmc|Main|790||\n",
+    "diskstats": " 8 1 sda1 10 0 2000 5 10 0 4000 5 0 0 0\n",
+    "net": "eth0 1000 2000\neth1 1 2\n",
+    "groups": "/sys/fs/cgroup/system.slice/docker-aa.scope/memory.stat anon 1048576\n"
+              "/sys/fs/cgroup/system.slice/docker-aa.scope/memory.stat shmem 1048576\n"
+              "/sys/fs/cgroup/system.slice/docker-aa.scope/cpu.stat usage_usec 5000000\n"
+              "/sys/fs/cgroup/system.slice/docker-bb.scope/memory.stat anon 1048576\n"
+              "/sys/fs/cgroup/system.slice/docker-cc.scope/memory.stat anon 2048\n"
+              "/sys/fs/cgroup/system.slice/ssh.service/memory.stat anon 4096\n"
+              "/sys/fs/cgroup/user.slice/user-1.slice/session-1.scope/memory.stat anon 1024\n"
+              "/sys/fs/cgroup/user.slice/user-1.slice/user@1.service/app.slice/in.service/memory.stat anon 999999999\n",
+    "procs": "500 0::/system.slice/docker-aa.scope immich immich\n90 0::/system.slice/docker-bb.scope python python -m immich_ml\n"
+             "70 0::/system.slice/docker-cc.scope tini tini -- java\n70 0::/system.slice/docker-cc.scope java java -jar x\n"
+             "5 0::/user.slice/user-1.slice/session-1.scope bash bash\n",
+}  # fmt: skip
+
+
+class Usage(unittest.TestCase):
+    known = [(m.name, m.processes) for m in ALL]
+
+    def test_parse(self):
+        u = usage.parse(SECTIONS, self.known)
+        self.assertEqual((u.model, u.mhz, u.cpus[0], u.net), ("Intel Xeon E5", 2300, [200, 1000], [1001, 2002]))
+        self.assertEqual(u.sensors, [["Processor", 51, 79], ["Core 0", 48, 79], ["Graphics", 55, 120]])
+        self.assertEqual((u.fans, u.disks), ([["Main", 790]], {"sda1": [1024000, 2048000]}))
+        self.assertEqual([g.name for g in u.groups], ["Immich", "ssh", "java", "login sessions"])
+        self.assertEqual((u.groups[0].mem_kb, u.groups[0].age_s), (3072, 90))
+
+    def test_nothing_readable(self):
+        self.assertEqual(usage.parse({}, self.known), usage.Usage())
+        self.assertEqual(usage.rates(usage.Usage(), usage.Usage()), usage.Rates())
+
+    def test_rates(self):
+        later = dict(SECTIONS, net="eth0 5000 2000\neth1 1 2\n", diskstats=" 8 1 sda1 10 0 2000 5 10 0 4008 5 0 0 0\n")
+        later["stat"] = "cpu  200 0 100 1100 0 0 0 0 0 0\ncpu0 200 0 0 500 0 0 0 0 0 0\ncpu1 0 0 100 600 0 0 0 0 0 0\n"
+        later["groups"] = SECTIONS["groups"].replace("usage_usec 5000000", "usage_usec 6000000")
+        old, new = usage.parse(SECTIONS, self.known), usage.parse(later, self.known)
+        r = usage.rates(old, new)  # 400 ticks on 2 threads: 2 seconds
+        self.assertEqual((r.cpu, r.cores, r.net), (25.0, [50.0, 0.0], (2000.0, 0.0)))
+        self.assertEqual((r.groups["Immich"], r.disks["sda1"]), (50.0, (0.0, 2048.0)))
+        self.assertEqual(usage.rates(new, old), usage.Rates())  # the server restarted
+
+    def test_script_runs_here(self):
+        out = subprocess.run(["sh", "-s"], input='mark() { echo "@$1"; }\n' + usage.SCRIPT, capture_output=True, text=True).stdout
+        for name in ("cpuinfo", "stat", "meminfo", "sensors", "diskstats", "net", "groups", "procs"):
+            self.assertIn(f"@{name}\n", out)
+
+    def test_failed_units(self):
+        host = probe.parse_host({"backups": "", "system": "os=Debian\nkernel=6.1\nimage=6.1\nimage=6.2\nsystemd=yes\n"
+            "unit=a.service\nDescription=A thing\nExecMainStatus=1\nunit=b.service\nDescription=B\nExecMainStatus=143\n"}, [])  # fmt: skip
+        self.assertEqual((host.failed, host.reboot, host.os), ([["a", "A thing"]], True, "Debian"))
+        self.assertEqual(problems(Snapshot(T0, host, []), T0), [("a failed", "system")])
+        self.assertIsNone(probe.parse_host({}, []).failed)
+
+    def test_pages(self):
+        host = probe.Host(name="x", nproc=2, load=(1, 1, 1), mem_total_kb=1000, mem_available_kb=600, failed=[["a", "b"]] * 30)
+        host.usage = usage.parse(SECTIONS, self.known)
+        services = [Service(m, None, Reading(UP, total=9)) for m in ALL]
+        host, services = collect.loads(collect.dumps(host, services))
+        self.assertEqual(host.usage.groups[0].name, "Immich")
+        self.assertEqual(services[0].reading.total, 9)
+        for h in (host, probe.Host()):
+            snap, rates = Snapshot(T0, h, services), usage.Rates(5.0, [1.0, 99.0], {"Immich": 130.0})
+            samples = [Sample(T0 - 60, 5, 6, 7), Sample(T0)]
+            for size in ((1024, 768), (800, 480)):
+                drawn = [
+                    metrics.cpu(*size, snap, samples, rates, T0, "cpu-24h"),
+                    metrics.cpu(*size, snap, [], usage.Rates(), T0),
+                    metrics.memory(*size, snap, samples, T0),
+                    metrics.temperature(*size, snap, samples, T0),
+                    pages.system(*size, snap, T0, (1.0, 2.0)),
+                    pages.detail(*size, snap, services[0], T0, [(T0 - 20, 0.1), (T0, None)], [[1, 2]], 3.0),
+                ]
+                self.assertEqual({p.image.size for p in drawn}, {size})
+        self.assertEqual(drawn[0].hit(200, 40), "cpu")
+        self.assertEqual(drawn[0].hit(360, 40), "cpu-7d")
+        self.assertEqual(drawn[0].hit(420, 400), "overview")
+        self.assertEqual(pages.split_range("cpu-7d"), ("cpu", 7 * 86400))
 
 
 class Night(unittest.TestCase):
@@ -529,9 +697,9 @@ class Screen(unittest.TestCase):
         (x0, y0, x1, y1), target = next(t for t in page.targets if t[1] == "paperless")
         self.assertEqual(page.hit((x0 + x1) / 2, (y0 + y1) / 2), "paperless")
         self.assertEqual(target, "paperless")
-        self.assertEqual(page.hit(100, 120), "history")
+        self.assertEqual(page.hit(100, 120), "cpu")
         self.assertEqual(page.hit(450, 120), "disks")
-        self.assertEqual(page.hit(700, 120), "history")
+        self.assertEqual(page.hit(700, 120), "temperature")
         self.assertEqual(page.hit(600, 350), "disks")
 
     def test_disk_page_with_none_or_many(self):

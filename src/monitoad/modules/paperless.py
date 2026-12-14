@@ -8,6 +8,7 @@ class Paperless(Module):
     id = "paperless"
     name = "Paperless-ngx"
     default_ports = (8000,)
+    processes = r"paperless\.asgi|--app paperless|^postgres: \S+ paperless "
     key_hint = "document and inbox counts, worker health"
     signature = Request("/accounts/login/")
 
@@ -27,7 +28,7 @@ class Paperless(Module):
     def read(self, r, has_key):
         rows = []
         state = UP if r["login"].status < 500 else WARN
-        summary = ""
+        summary, total = "", None
         if has_key:
             if s := r["stats"].obj():
                 total, inbox = s.get("documents_total", 0), s.get("documents_inbox")
@@ -35,24 +36,37 @@ class Paperless(Module):
                 rows.append(Row("Documents", count(total)))
                 if inbox is not None:
                     rows.append(Row("In inbox", count(inbox)))
+                for name, label in (
+                    ("tag_count", "Tags"),
+                    ("correspondent_count", "Correspondents"),
+                    ("document_type_count", "Document types"),
+                ):
+                    if isinstance(s.get(name), int):
+                        rows.append(Row(label, count(s[name])))
             if s := r["status"].obj():
                 if v := s.get("pngx_version"):
                     rows.append(Row("Version", str(v)))
                 if free := (s.get("storage") or {}).get("available"):
                     rows.append(Row("Free space", size(free)))
-                tasks = s.get("tasks") or {}
-                for name, label in (
-                    ("redis_status", "Queue"),
-                    ("celery_status", "Worker"),
-                    ("index_status", "Search index"),
-                    ("classifier_status", "Classifier"),
-                ):
-                    if name not in tasks:
-                        continue
-                    good = tasks[name] == "OK"
-                    rows.append(Row(label, str(tasks[name]).lower(), UP if good else WARN))
-                    if not good:
+                tasks, database = s.get("tasks") or {}, s.get("database") or {}
+                checks = {"Database": database.get("status")} | {
+                    label: tasks.get(name)
+                    for name, label in (
+                        ("redis_status", "Queue"),
+                        ("celery_status", "Worker"),
+                        ("index_status", "Search index"),
+                        ("classifier_status", "Classifier"),
+                        ("sanity_check_status", "File check"),
+                    )
+                }
+                checks = {label: str(v) for label, v in checks.items() if v}
+                bad = {label: v for label, v in checks.items() if v != "OK"}
+                if checks and not bad:
+                    rows.append(Row("Health", f"all {len(checks)} checks OK", UP))
+                for label, v in bad.items():
+                    rows.append(Row(label, v.lower(), WARN))
+                    if label != "File check" or v == "ERROR":  # it also warns when it never ran
                         state, summary = WARN, f"{label.lower()} problem"
-            if bad := key_problem([r["stats"], r["status"]]):
-                rows.append(bad)
-        return Reading(state, summary, rows)
+            if problem := key_problem([r["stats"], r["status"]]):
+                rows.append(problem)
+        return Reading(state, summary, rows, total)

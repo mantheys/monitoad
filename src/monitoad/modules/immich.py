@@ -8,6 +8,7 @@ class Immich(Module):
     id = "immich"
     name = "Immich"
     default_ports = (2283,)
+    processes = r"^immich|immich_ml|^postgres: \S+ immich "
     key_hint = "photo, video and storage counts"
     signature = Request("/api/server/ping")
 
@@ -29,16 +30,20 @@ class Immich(Module):
         if "major" in v:
             rows.append(Row("Version", f"{v['major']}.{v.get('minor', 0)}.{v.get('patch', 0)}"))
         state = UP if self.matches(r["ping"]) else WARN
-        summary = ""
+        summary, total = "", None
         if has_key:
             if s := r["stats"].obj():
                 photos, videos = s.get("photos", 0), s.get("videos", 0)
-                summary = f"{count(photos + videos)} items"
+                total = photos + videos
+                summary = f"{count(total)} items"
                 rows += [
-                    Row("Photos", count(photos)),
-                    Row("Videos", count(videos)),
+                    Row("Photos", _with_size(photos, s.get("usagePhotos"))),
+                    Row("Videos", _with_size(videos, s.get("usageVideos"))),
                     Row("Library size", size(s.get("usage", 0))),
                 ]
+                users = s.get("usageByUser") or []
+                if len(users) > 1:
+                    rows.append(Row("Users", count(len(users))))
             if s := r["storage"].obj():
                 pct = s.get("diskUsagePercentage", 0)
                 rows.append(
@@ -46,4 +51,8 @@ class Immich(Module):
                 )
             if bad := key_problem([r["stats"], r["storage"]]):
                 rows.append(bad)
-        return Reading(state, summary, rows)
+        return Reading(state, summary, rows, total)
+
+
+def _with_size(n: int, used: int | None) -> str:
+    return f"{count(n)} ({size(used)})" if used else count(n)

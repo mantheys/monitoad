@@ -8,6 +8,7 @@ interval = 20             # seconds between refreshes
 # scan_other_ports = true  # look for services on unusual ports, once per start
 # backup_timers = ["nas-backup.timer"]  # default: every systemd timer named like a backup
 # backup_names = { "nas-backup" = "photos and documents" }  # nicer names on the display
+# ignore_units = ["some-service"]  # failed system services that should not raise the red banner
 # collector = true         # the login runs monitoad-collect, see docs/COLLECTOR.md
 # self_update = true       # with collector: run the monitoad version the server carries
 

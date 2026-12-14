@@ -43,6 +43,7 @@ class Config:
     scan_other_ports: bool = True
     backup_timers: list[str] = field(default_factory=list)  # empty: every timer named like a backup
     backup_names: dict[str, str] = field(default_factory=dict)  # timer name: name on the display
+    ignore_units: list[str] = field(default_factory=list)  # failed system services not to report
     framebuffer: str = "/dev/fb0"
     take_console: bool = False
     touch_device: str = "auto"  # "auto", "none", or /dev/input/eventN
@@ -104,6 +105,8 @@ def load(path: str | None) -> Config:
     timers = cfg.backup_timers
     if not isinstance(timers, list) or not all(isinstance(t, str) and backups.TIMER.fullmatch(t) for t in timers):
         raise ConfigError('backup_timers must be a list of names such as "my-backup.timer"')
+    if not isinstance(cfg.ignore_units, list) or not all(isinstance(u, str) for u in cfg.ignore_units):
+        raise ConfigError("ignore_units must be a list of names")
     names = cfg.backup_names
     if not isinstance(names, dict) or not all(isinstance(v, str) and v for v in names.values()):
         raise ConfigError('backup_names must look like { "my-backup" = "a better name" }')
