@@ -18,9 +18,9 @@ def _frame(width: int, height: int, snap: Snapshot, title: str, samples: Iterabl
     samples = list(samples)
     t0, t1, text = chart_span(snap, samples, now)
     header(c, snap, title, text, now)
-    page = Page(c.image, range_tabs(c, page_id))
-    page.targets.append(((0, 0, width, height), "overview"))
-    footer(c, snap, "tap to go back")
+    c.targets += range_tabs(c, page_id)
+    page = Page(c.image, c.targets)
+    footer(c, snap)
     return c, page, samples, t0, t1
 
 

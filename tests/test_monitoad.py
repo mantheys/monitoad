@@ -493,9 +493,10 @@ class Usage(unittest.TestCase):
                     pages.detail(*size, snap, services[0], T0, [(T0 - 20, 0.1), (T0, None)], [[1, 2]], 3.0),
                 ]
                 self.assertEqual({p.image.size for p in drawn}, {size})
-        self.assertEqual(drawn[0].hit(200, 40), "cpu")
-        self.assertEqual(drawn[0].hit(360, 40), "cpu-7d")
-        self.assertEqual(drawn[0].hit(420, 400), "overview")
+        self.assertEqual(drawn[0].hit(230, 40), "cpu")
+        self.assertEqual(drawn[0].hit(370, 40), "cpu-7d")
+        self.assertEqual(drawn[0].hit(420, 400), None)
+        self.assertEqual([p.hit(30, 40) for p in drawn], ["overview"] * 6)
         self.assertEqual(pages.split_range("cpu-7d"), ("cpu", 7 * 86400))
 
 
@@ -557,10 +558,10 @@ class Folders(unittest.TestCase):
         tree = [["data", 900, [[f"s{i}", 30] for i in range(30)]], ["b|c", 50, []], [None, 5, []]]
         found = {"time": T0, "mounts": {"/mnt/b1": tree}}
         page = drives.disks(1024, 768, snap, {}, T0)
-        self.assertEqual([t for _, t in page.targets], ["disk:/mnt/b1", "disk:/mnt/x-7d", "drive:sdb", "overview"])
+        self.assertEqual([t for _, t in page.targets], ["overview", "disk:/mnt/b1", "disk:/mnt/x-7d", "drive:sdb"])
         page = drives.drive(1024, 768, snap, "disk:/mnt/b1", found, {}, T0)
-        self.assertEqual([t for _, t in page.targets], ["disk:/mnt/b1\ndata", "disk:/mnt/b1\nb|c", "disks"])
-        self.assertEqual((page.hit(100, 50), page.hit(800, 500)), ("disks", None))
+        self.assertEqual([t for _, t in page.targets], ["disks", "disk:/mnt/b1\ndata", "disk:/mnt/b1\nb|c"])
+        self.assertEqual((page.hit(100, 50), page.hit(800, 500), page.hit(400, 50)), ("disks", None, None))
         for size in ((1024, 768), (800, 480)):
             for target in ("disk:/mnt/b1\nb|c", "disk:/mnt/b1\ngone", "disk:/mnt/x-7d", "disk:/gone", "drive:sdb", "drive:gone"):
                 for f in (found, None):

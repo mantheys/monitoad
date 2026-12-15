@@ -67,7 +67,7 @@ def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float,
           stored: Stored | None = None, speeds: Speeds | None = None) -> Page:  # fmt: skip
     """Every mounted disk, then the drives that are connected but not mounted. Each opens its own page."""
     c = Canvas(width, height)
-    page = Page(c.image)
+    page = Page(c.image, c.targets)
     header(c, snap, "Disks", snap.host.name, now)
     y, bottom, small = 146.0, c.h - 50, 66
     mounted, idle = snap.host.disks, [v for v in snap.host.drives or [] if v.idle]
@@ -90,8 +90,7 @@ def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float,
     if not shown:
         c.text(62, y + 20, "no disks found", 20, MUTE)
     more = len(mounted) - len(shown) + len(idle) - len(fit)
-    footer(c, snap, f"and {more} more, tap a disk for its folders" if more else "tap a disk for its folders, the top to go back")
-    page.targets.append(((0, 0, width, height), "overview"))
+    footer(c, snap, f"and {more} more, tap a disk for its folders" if more else "tap a disk for its folders")
     return page
 
 
@@ -103,14 +102,13 @@ def drive(width: int, height: int, snap: Snapshot, page_id: str, folders: dict |
     mount, _, chosen = rest.partition(_SEP)
     d = next((d for d in snap.host.disks if d.mount == mount), None)
     c = Canvas(width, height)
-    page = Page(c.image)
+    page = Page(c.image, c.targets)
     if d is None:
-        header(c, snap, mount, "no longer mounted", now)
-        footer(c, snap, "tap to go back")
-        page.targets.append(((0, 0, width, height), "disks"))
+        header(c, snap, mount, "no longer mounted", now, back="disks")
+        footer(c, snap)
         return page
     about = _about(_drive_of(snap, d))
-    header(c, snap, _name(d), f"{mount} on {snap.host.name}", now)
+    header(c, snap, _name(d), f"{mount} on {snap.host.name}", now, back="disks")
     _disk(c, snap, d, about or d.mount, 146, 138, start, stored, speeds, now)
 
     top = (folders or {}).get("mounts", {}).get(mount)
@@ -133,11 +131,7 @@ def drive(width: int, height: int, snap: Snapshot, page_id: str, folders: dict |
             below.append(["files directly in it", own])
             below.sort(key=lambda f: -f[1])
         _list(c, f"IN {picked[0]}", below, 60 + w, y, w, h, None, picked[1])
-    when = f"folders measured {_when(folders['time'], now)}, " if top and folders else ""
-    footer(c, snap, f"{when}tap the top to go back")
-    page.targets.append((c.px((0, 0, c.w, y)), "disks"))
-    if not top:
-        page.targets.append(((0, 0, width, height), "disks"))
+    footer(c, snap, f"folders measured {_when(folders['time'], now)}, tap one to open it" if top and folders else "")
     return page
 
 
@@ -174,7 +168,7 @@ def _idle(width: int, height: int, snap: Snapshot, name: str, now: float) -> Pag
     """A drive that is connected but not mounted, so nothing can read its folders."""
     c = Canvas(width, height)
     v = next((v for v in snap.host.drives or [] if v.name == name), None)
-    header(c, snap, (v.label or v.model or v.name) if v else name, snap.host.name if v else "no longer connected", now)
+    header(c, snap, (v.label or v.model or v.name) if v else name, snap.host.name if v else "no longer connected", now, back="disks")
     if v:
         rows = [("Model", v.model or "unknown"), ("Connected by", _BUS.get(v.bus, v.bus) or "unknown"), ("Size", size(v.size)),
                 ("Device", f"/dev/{v.name}"), ("State", "not mounted")]  # fmt: skip
@@ -194,5 +188,5 @@ def _idle(width: int, height: int, snap: Snapshot, name: str, now: float) -> Pag
             c.text(c.w - 62, top, size(bytes_), 20, bold=True, right=True)
             top += 34
         c.text(62, y + h - 38, "Its folders show up here once the drive is mounted on the server.", 18, MUTE, max_w=c.w - 124)
-    footer(c, snap, "tap to go back")
-    return Page(c.image, [((0, 0, width, height), "disks")])
+    footer(c, snap)
+    return Page(c.image, c.targets)

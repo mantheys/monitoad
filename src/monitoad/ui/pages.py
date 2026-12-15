@@ -67,6 +67,7 @@ class Canvas:
         self.w, self.h = width / self.s, height / self.s
         self.image = Image.new("RGB", (width, height), BG)
         self.d = ImageDraw.Draw(self.image)
+        self.targets: list[tuple[Box, str]] = []
 
     def px(self, box: Box) -> Box:
         return tuple(round(v * self.s) for v in box)  # type: ignore[return-value]
@@ -99,15 +100,25 @@ def level(pct: float, warn: float = 70, bad: float = DISK_FULL):
     return GREEN if pct < warn else AMBER if pct < bad else RED
 
 
-def header(c: Canvas, snap: Snapshot, title: str, sub: str, now: float) -> str | None:
-    """Title, clock and, when something is wrong, a red banner. Returns the page about it."""
+def header(c: Canvas, snap: Snapshot, title: str, sub: str, now: float, back: str | None = "overview") -> str | None:
+    """Title, clock and, when something is wrong, a red banner. Returns the page about it.
+
+    `back` is the page the back button opens. A tap beside a button does nothing, so that an
+    accidental touch does not leave the page.
+    """
     t = time.localtime(now)
     wrong = problems(snap, now)
     if wrong:
         c.d.rectangle(c.px((0, 0, c.w, 130)), fill=ALARM)
         sub = wrong[0][0] if len(wrong) == 1 else f"{len(wrong)} problems: " + ", ".join(w for w, _ in wrong)
-    c.text(40, 34 if not wrong else 22, title, 44, bold=True, max_w=c.w - 260)
-    c.text(40, 92 if not wrong else 84, sub, 18 if not wrong else 26, MUTE if not wrong else TXT, bool(wrong), max_w=c.w - 300)
+    x = 40
+    if back:
+        c.card(40, 30, 64, 64, CARD, 32)
+        c.d.line(c.px((78, 46, 62, 62)) + c.px((78, 78)), fill=TXT, width=max(2, round(6 * c.s)), joint="curve")
+        c.targets.append((c.px((0, 0, 116, 136)), back))  # larger than it looks, for thumbs
+        x = 124
+    c.text(x, 34 if not wrong else 22, title, 44, bold=True, max_w=c.w - 220 - x)
+    c.text(x, 92 if not wrong else 84, sub, 18 if not wrong else 26, MUTE if not wrong else TXT, bool(wrong), max_w=c.w - 260 - x)
     c.text(c.w - 40, 40, time.strftime("%H:%M", t), 40, bold=True, right=True)
     c.text(c.w - 40, 92, time.strftime("%a %d %b %Y", t), 18, MUTE if not wrong else TXT, right=True)
     if not wrong:
@@ -115,7 +126,7 @@ def header(c: Canvas, snap: Snapshot, title: str, sub: str, now: float) -> str |
     return wrong[0][1] if wrong else None
 
 
-def footer(c: Canvas, snap: Snapshot, hint: str) -> None:
+def footer(c: Canvas, snap: Snapshot, hint: str = "") -> None:
     if snap.error:
         c.text(40, c.h - 36, f"no connection: {snap.error}", 18, RED, max_w=c.w - 260)
     else:
@@ -162,9 +173,9 @@ def _metrics(c: Canvas, snap: Snapshot) -> None:
 
 def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     c = Canvas(width, height)
-    page = Page(c.image)
+    page = Page(c.image, c.targets)
     up = snap.host.uptime_s
-    alarm = header(c, snap, snap.host.name, f"up {duration(up)}" if up is not None else "", now)
+    alarm = header(c, snap, snap.host.name, f"up {duration(up)}" if up is not None else "", now, back=None)
     if alarm and alarm != "overview":
         page.targets.append((c.px((0, 0, c.w - 260, 136)), alarm))
     page.targets.append((c.px((0, 0, c.w, 136)), "system"))
@@ -287,7 +298,7 @@ def range_tabs(c: Canvas, page_id: str) -> list[tuple[Box, str]]:
     """Buttons in the header that switch how much time the charts show."""
     base, shown = split_range(page_id)
     targets: list[tuple[Box, str]] = []
-    x = 290
+    x = 350
     for suffix, label, seconds in RANGES:
         on = seconds == shown
         c.card(x, 28, 106, 48, TXT if on else CARD, 24)
@@ -308,15 +319,15 @@ def history(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], 
     c = Canvas(width, height)
     samples = list(samples)
     t0, t1, text = chart_span(snap, samples, now)
-    header(c, snap, "History", text, now)
-    targets = range_tabs(c, page_id)
+    header(c, snap, "History", text, now, back="system")
+    c.targets += range_tabs(c, page_id)
     h = (c.h - 146 - 60 - 40) / 3
     charts = (("CPU LOAD", "%", "cpu", 100, 70, 88), ("MEMORY", "%", "mem", 100, 70, 88), ("CPU TEMP", "°C", "temp", 90, 65, 80))
     for i, (label, unit, name, top, warn, bad) in enumerate(charts):
         points = [(s.ts, getattr(s, name)) for s in samples]
         draw_chart(c, 146 + i * (h + 20), h, label, unit, points, top, warn, bad, t0, t1)
-    footer(c, snap, "tap to go back")
-    return Page(c.image, [*targets, ((0, 0, width, height), "system")])
+    footer(c, snap)
+    return Page(c.image, c.targets)
 
 
 def _soon(days: float) -> str:
@@ -351,16 +362,16 @@ def backups(width: int, height: int, snap: Snapshot, now: float) -> Page:
         old = snap.host.backups is None
         c.text(62, y + 20, "update monitoad-collect on the server to see backups" if old else "no backup timers found", 20, MUTE)
     more = len(jobs) - room
-    footer(c, snap, f"and {more} more, tap to go back" if more > 0 else "tap to go back")
-    return Page(c.image, [((0, 0, width, height), "overview")])
+    footer(c, snap, f"and {more} more" if more > 0 else "")
+    return Page(c.image, c.targets)
 
 
 def system(width: int, height: int, snap: Snapshot, now: float, net: tuple[float, float] | None = None) -> Page:
     c = Canvas(width, height)
     h = snap.host
     header(c, snap, "System", h.name, now)
-    c.card(290, 28, 150, 48, CARD, 24)
-    c.text(365 - c.text_w("History", 20, True) / 2, 40, "History", 20, bold=True)
+    c.card(350, 28, 150, 48, CARD, 24)
+    c.text(425 - c.text_w("History", 20, True) / 2, 40, "History", 20, bold=True)
     c.card(40, 146, c.w - 80, c.h - 206)
     rows = [Row("Operating system", h.os or "unknown"), Row("Kernel", h.kernel or "unknown")]
     if h.uptime_s is not None:
@@ -382,8 +393,9 @@ def system(width: int, height: int, snap: Snapshot, now: float, net: tuple[float
         c.text(68, y + 28, about, 18, MUTE, max_w=c.w - 136)
         y += 60
     more = len(failed) - room
-    footer(c, snap, f"and {more} more, tap to go back" if more > 0 else "tap to go back")
-    return Page(c.image, [(c.px((285, 0, 445, 80)), "history"), ((0, 0, width, height), "overview")])
+    footer(c, snap, f"and {more} more" if more > 0 else "")
+    c.targets.append((c.px((345, 0, 505, 80)), "history"))
+    return Page(c.image, c.targets)
 
 
 def detail(width: int, height: int, snap: Snapshot, s: Service, now: float, answers: Iterable[tuple[float, float | None]] = (),
@@ -428,8 +440,8 @@ def detail(width: int, height: int, snap: Snapshot, s: Service, now: float, answ
     t0 = min(points[0][0], t1 - 600) if points else now - 600
     slowest = max((v for _, v in points if v is not None), default=0)
     draw_chart(c, c.h - 60 - chart_h, chart_h, "ANSWER TIME", " ms", points, max(20, slowest * 1.2), 500, 1000, t0, t1)
-    footer(c, snap, "tap to go back")
-    return Page(c.image, [((0, 0, width, height), "overview")])
+    footer(c, snap)
+    return Page(c.image, c.targets)
 
 
 def message(width: int, height: int, title: str, text: str) -> Page:
