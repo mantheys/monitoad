@@ -9,6 +9,11 @@ def size(n: float) -> str:
     return f"{n:.1f} TB"
 
 
+def short(n: float, decimals: int = 2) -> str:
+    """Three digits are enough to read from a distance: 4.25, 25.1, 251."""
+    return f"{n:.{min(decimals, 2 if n < 9.995 else 1 if n < 99.95 else 0)}f}"
+
+
 def count(n: int) -> str:
     return f"{n:,}"
 

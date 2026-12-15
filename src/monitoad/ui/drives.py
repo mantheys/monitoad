@@ -58,7 +58,7 @@ def _disk(c: Canvas, snap: Snapshot, d: Disk, title: str, y: float, h: float, st
     c.text(62, y + 74, "   ".join(parts), 18, MUTE, max_w=c.w - 144 - w)
     if h >= 134:
         rw = (speeds or {}).get(d.device.removeprefix("/dev/"))
-        w = c.text(c.w - 62, y + 104, " ".join(p for p in (d.device, d.fs) if p), 18, MUTE, right=True)
+        w = c.text(c.w - 62, y + 104, " ".join(p for p in (d.device, d.fs) if p), 18, MUTE, right=True, max_w=c.w / 2 - 80)
         text = f"reading {size(rw[0])}/s   writing {size(rw[1])}/s" if rw else "reading --   writing --"
         c.text(62, y + 104, text, 18, TXT, max_w=c.w - 144 - w)
 

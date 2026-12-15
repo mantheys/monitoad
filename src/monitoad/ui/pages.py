@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import time
+from bisect import bisect_left
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
@@ -17,7 +18,7 @@ from PIL import Image, ImageDraw, ImageFont
 from .. import history as past
 from ..backups import status
 from ..core import DISK_FULL, Sample, Service, Snapshot, problems
-from ..fmt import duration, size
+from ..fmt import duration, short, size
 from ..modules import DOWN, UP, WARN, Row
 
 BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
@@ -50,7 +51,7 @@ class Page:
         return None
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=96)
 def _font(bold: bool, px: int):
     name = "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"
     for d in _FONT_DIRS:
@@ -78,11 +79,22 @@ class Canvas:
     def text_w(self, s, px, bold=False) -> float:
         return self.d.textlength(s, font=_font(bold, max(8, round(px * self.s)))) / self.s
 
+    def fit(self, s, px, max_w, bold=False, least=14) -> int:
+        """The largest size up to px at which s is no wider than max_w."""
+        if px <= least or self.text_w(s, px, bold) <= max_w:
+            return px
+        sizes = range(least, px)
+        return sizes[max(0, bisect_left(sizes, True, key=lambda n: self.text_w(s, n, bold) > max_w) - 1)]
+
     def text(self, x, y, s, px, fill=TXT, bold=False, right=False, max_w=None) -> float:
+        """Text wider than max_w is first made up to a quarter smaller, then cut."""
         if max_w is not None and self.text_w(s, px, bold) > max_w:
-            while s and self.text_w(s + "…", px, bold) > max_w:
-                s = s[:-1]
-            s += "…"
+            small = self.fit(s, px, max_w, bold, least=max(14, round(px * 0.75)))
+            y += (px - small) * 0.93  # keeps the baseline
+            px = small
+        if max_w is not None and self.text_w(s, px, bold) > max_w:
+            keep = bisect_left(range(len(s)), True, key=lambda n: self.text_w(s[: n + 1] + "…", px, bold) > max_w)
+            s = s[:keep].rstrip() + "…"
         w = self.text_w(s, px, bold)
         x0 = x - w if right else x
         self.d.text((x0 * self.s, y * self.s), s, font=_font(bold, max(8, round(px * self.s))), fill=fill)
@@ -138,9 +150,11 @@ def _metric(c: Canvas, x, w, label, value, unit, sub, frac, color) -> None:
     y, h, pad = 146, 190, 22
     c.card(x, y, w, h)
     c.text(x + pad, y + pad, label, 20, MUTE, max_w=w - 2 * pad)
-    vw = c.text(x + pad, y + 52, value, 54, bold=True)
-    c.text(x + pad + vw + 10, y + 80, unit, 22, MUTE)
-    c.text(x + pad, y + h - 72, sub, 18, MUTE, max_w=w - pad - 4)
+    room = w - 2 * pad
+    big = c.fit(value, 54, room - (c.text_w(unit, 22) + 10 if unit else 0), True, least=30)
+    vw = c.text(x + pad, y + 52 + (54 - big) * 0.93, value, big, bold=True, max_w=room)  # keeps the baseline
+    c.text(x + pad + vw + 10, y + 80, unit, 22, MUTE, max_w=room - vw - 10)
+    c.text(x + pad, y + h - 72, sub, c.fit(sub, 18, room), MUTE, max_w=room)
     if frac is not None:
         c.bar(x + pad, y + h - 42, w - 2 * pad, frac, color)
 
@@ -151,13 +165,13 @@ def _metrics(c: Canvas, snap: Snapshot) -> None:
     x = [40 + i * (w + gap) for i in range(4)]
     if h.load:
         f = h.load[0] / h.nproc
-        _metric(c, x[0], w, "CPU LOAD", f"{h.load[0]:.2f}", f"/ {h.nproc}",
-                f"5m {h.load[1]:.2f}  15m {h.load[2]:.2f}", f, level(f * 100))  # fmt: skip
+        _metric(c, x[0], w, "CPU LOAD", short(h.load[0]), f"/ {h.nproc}",
+                f"5m {short(h.load[1])}  15m {short(h.load[2])}", f, level(f * 100))  # fmt: skip
     else:
         _metric(c, x[0], w, "CPU LOAD", "--", "", "", None, MUTE)
     total, free = h.mem_total_kb / 2**20, h.mem_available_kb / 2**20
     f = (total - free) / total if total else 0
-    _metric(c, x[1], w, "MEMORY", f"{total - free:.1f}", f"/ {total:.0f} GB",
+    _metric(c, x[1], w, "MEMORY", short(total - free, 1), f"/ {total:.0f} GB",
             f"{free:.1f} GB free", f, level(f * 100))  # fmt: skip
     root = next((d for d in h.disks if d.mount == "/"), None)
     if root:
@@ -235,6 +249,8 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
 def _when(ts: float, now: float) -> str:
     t = time.localtime(ts)
     same_day = t[:3] == time.localtime(now)[:3]
+    if now - ts > 300 * 86400:
+        return time.strftime("%d %b %Y", t)
     return time.strftime("%H:%M" if same_day else "%d %b %H:%M", t)
 
 
@@ -245,7 +261,7 @@ def _watch_rows(s: Service, now: float) -> list[Row]:
         slow = s.seconds >= 1
         rows.append(Row("Answers in", f"{s.seconds * 1000:.0f} ms", WARN if slow else ""))
     if s.url:
-        rows.append(Row("Address on server", s.url.partition("//")[2]))
+        rows.append(Row("Address", s.url.partition("//")[2]))
     if w := s.watch:
         if w.down_since is not None:
             rows.append(Row("Down since", f"{_when(w.down_since, now)} ({duration(now - w.down_since)})", DOWN))
@@ -265,7 +281,7 @@ def draw_chart(c: Canvas, y: float, h: float, label: str, unit: str, points: lis
         return
     last = points[-1][1]
     now = "--" if last is None else f"{last:.0f}{unit}"
-    c.text(62, y + 44, now, 36, MUTE if last is None else level(last, warn, bad), bold=True)
+    c.text(62, y + 44, now, c.fit(now, 36, 160, True), MUTE if last is None else level(last, warn, bad), bold=True)
     c.text(62, y + h - 38, f"max {max(values):.0f}{unit}", 18, MUTE)
     x0, x1, y0, y1 = 240, c.w - 62, y + 18, y + h - 18
     top = max(top, max(values))

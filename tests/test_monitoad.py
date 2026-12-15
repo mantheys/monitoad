@@ -20,7 +20,7 @@ from PIL import Image
 
 from monitoad import backups, collect, config, folders, history, night, probe, touch, update, usage
 from monitoad.core import Monitor, Sample, Service, Snapshot, problems
-from monitoad.modules import ALL, DOWN, UP, WARN, Reading
+from monitoad.modules import ALL, DOWN, UP, WARN, Reading, Row
 from monitoad.ui import drives, metrics, pages
 
 KEY = "test-key"
@@ -771,6 +771,89 @@ class Screen(unittest.TestCase):
         self.assertEqual(page.hit(450, 120), "disks")
         self.assertEqual(page.hit(700, 120), "temperature")
         self.assertEqual(page.hit(600, 350), "disks")
+
+    def test_text_stays_in_its_box(self):
+        """Draw every page with very large numbers and long names, and measure each text."""
+        long = "a-very-long-name-that-nobody-would-choose-but-somebody-has"
+        use = usage.parse(SECTIONS, [])
+        use.model, use.mhz = long, 12345
+        use.mem = {"Cached": 10**9, "SwapTotal": 10**9, "SwapFree": 10**8}
+        use.sensors = [[long, 120, 125]] + [[f"Core {i}", 101, 105] for i in range(64)]
+        use.fans = [[long, 12345]]
+        use.groups = [usage.Group(long + str(i), 10**9, 1, 10**8) for i in range(9)]
+        parts = [["sdz1", 10**15, "ext4", long, ""]]
+        mounts = [probe.Disk(m, 2 * 10**12, 19 * 10**11, 100, 10**9, "/dev/mapper/" + long, "ext4") for m in ("/", "/mnt/" + long)]
+        job = backups.parse(unit("nas-backup", service="Result=exit-code"))[0]
+        job.name = job.about = long
+        rows = [Row(long, long), Row("Photos", "123,456,789 (999.9 GB)")] * 8
+        found = set()
+        for load, total in ((25.05, 64), (251.37, 2048)):
+            host = probe.Host(name=long, uptime_s=10**8, load=(load,) * 3, nproc=256, mem_total_kb=total * 2**20, temp_c=101,
+                              disks=mounts, drives=[probe.Drive("sdz", 10**15, long, "usb", parts)], os=long, kernel=long,
+                              failed=[[long, long]], usage=use, backups=[job])  # fmt: skip
+            services = [Service(m, "http://" + long, Reading(WARN, long, rows, 10**9), 12.345, True) for m in ALL]
+            snap = Snapshot(T0, host, services)
+            samples = [Sample(T0 - 60, 100, 100, 101), Sample(T0, 100, 100, 101)]
+            rates = usage.Rates(100.0, [100.0] * 256, {g.name: 25600.0 for g in use.groups}, {}, (10**10, 10**10))
+            tree = {"time": T0, "mounts": {m.mount: [[long, 10**12, [[long, 10**12]]]] for m in mounts}}
+            for size in ((1024, 768), (800, 480)):
+                for n, draw in enumerate((
+                    lambda: pages.overview(*size, snap, T0),
+                    lambda: pages.history(*size, snap, samples, T0),
+                    lambda: pages.backups(*size, snap, T0),
+                    lambda: pages.system(*size, snap, T0, (10**10, 10**10)),
+                    lambda: pages.detail(*size, snap, services[0], T0, [(T0 - 20, 12.3), (T0, 12.3)], [[1, 2]], 25600.0),
+                    lambda: metrics.cpu(*size, snap, samples, rates, T0),
+                    lambda: metrics.memory(*size, snap, samples, T0),
+                    lambda: metrics.temperature(*size, snap, samples, T0),
+                    lambda: drives.disks(*size, snap, {}, T0),
+                    lambda: drives.drive(*size, snap, "disk:" + mounts[1].mount, tree, {}, T0),
+                    lambda: drives.drive(*size, snap, "drive:sdz", tree, {}, T0),
+                )):  # fmt: skip
+                    found |= {f"page {n}: {b}" for b in self.measure(draw)}
+            for s in (Snapshot(T0, host, services, long), Snapshot(T0, probe.Host(), [], long), Snapshot(T0, probe.Host(), [])):
+                for n, draw in enumerate((
+                    lambda: pages.overview(1024, 768, s, T0 + 500), lambda: pages.history(1024, 768, s, [], T0),
+                    lambda: pages.backups(1024, 768, s, T0), lambda: pages.system(1024, 768, s, T0),
+                    lambda: metrics.cpu(1024, 768, s, [], usage.Rates(), T0), lambda: metrics.memory(1024, 768, s, [], T0),
+                    lambda: metrics.temperature(1024, 768, s, [], T0), lambda: drives.disks(1024, 768, s, {}, T0),
+                    lambda: drives.drive(1024, 768, s, "disk:/", None, {}, T0), lambda: pages.message(1024, 768, long, long),
+                )):  # fmt: skip
+                    found |= {f"empty page {n}: {b}" for b in self.measure(draw)}
+        self.assertEqual(sorted(found), [])
+
+    def measure(self, draw):
+        cards, texts, bad = [], [], []
+        card, text = pages.Canvas.card, pages.Canvas.text
+
+        def note_card(c, x, y, w, h, *a, **k):
+            if h > 40:
+                cards.append((x, y, x + w, y + h))
+            return card(c, x, y, w, h, *a, **k)
+
+        def note_text(c, x, y, s, px, fill=pages.TXT, bold=False, right=False, max_w=None):
+            w = text(c, x, y, s, px, fill, bold, right, max_w)
+            texts.append((x - w if right else x, y, x if right else x + w, s, right))
+            return w
+
+        with mock.patch.object(pages.Canvas, "card", note_card), mock.patch.object(pages.Canvas, "text", note_text):
+            page = draw()
+        page_w = page.image.width / min(page.image.width / 1024, page.image.height / 768)
+        for x0, y, x1, s, right in texts:
+            anchor = x1 if right else x0
+            around = [b for b in cards if b[0] <= anchor <= b[2] and b[1] <= y <= b[3]]
+            if around:
+                box = min(around, key=lambda b: (b[2] - b[0]) * (b[3] - b[1]))
+                if not (box[0] <= x0 and x1 <= box[2] + 0.5 and y + 12 <= box[3]):
+                    bad.append(f"{s[:40]!r} at {x0:.0f} to {x1:.0f}, {y:.0f} leaves {[round(v) for v in box]}")
+            elif x0 < 0 or x1 > page_w:
+                bad.append(f"{s[:40]!r} leaves the screen")
+        for i, a in enumerate(texts):
+            for b in texts[i + 1 :]:
+                if abs(a[1] - b[1]) < 10 and a[3] and b[3]:
+                    if a[2] > b[0] + 1 and b[2] > a[0] + 1:
+                        bad.append(f"{a[3][:40]!r} and {b[3][:40]!r} overlap at {a[1]:.0f}")
+        return bad
 
     def test_disk_page_with_none_or_many(self):
         from monitoad.core import Snapshot

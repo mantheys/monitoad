@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from ..core import Sample, Snapshot
-from ..fmt import size
+from ..fmt import short, size
 from ..modules import UP, WARN, Row
 from ..usage import Rates
 from .pages import AMBER, BLUE, GREEN, LINE, MUTE, STATE_COLOR, TXT, Canvas, Page, chart_span, draw_chart, footer, header, level, range_tabs
@@ -61,7 +61,7 @@ def cpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], rate
     left, right, y, w, ch = _columns(c)
     rows = [Row("Busy now", "--" if rates.cpu is None else f"{rates.cpu:.1f}%")]
     if h.load:
-        rows.append(Row("Load 1, 5, 15 min", "  ".join(f"{v:.2f}" for v in h.load)))
+        rows.append(Row("Load 1, 5, 15 min", "  ".join(short(v) for v in h.load)))
     if u and u.model:
         rows.append(Row("Model", u.model))
     rows.append(Row("Threads", str(h.nproc)))
