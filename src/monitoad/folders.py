@@ -1,4 +1,4 @@
-"""How big the folders on each drive are, two levels deep.
+"""How big the folders on each drive are, three levels deep.
 
 Only root can measure everything, so this is a separate job: a systemd timer runs
 `monitoad-collect folders` as root once a day and leaves the result in a file that the
@@ -17,10 +17,10 @@ from . import probe
 
 FILE = Path("/var/lib/monitoad/folders.json")
 COMMAND = "folders"  # as a program argument, so an SSH login cannot start it
-_KEEP = 40  # the biggest folders at each level; the rest are added up
+_KEEP = (40, 20, 10)  # the biggest folders at each level; the rest are added up
 _TIMEOUT_S = 3 * 3600
 
-Folder = list  # [name, KB, [[name, KB], ...]]; the name None stands for the smaller folders together
+Folder = list  # [name, KB, [Folder, ...]]; the name None stands for the smaller folders together
 
 
 def scan(mounts: list[str]) -> dict:
@@ -28,51 +28,56 @@ def scan(mounts: list[str]) -> dict:
     out: dict = {"time": int(time.time()), "mounts": {}}
     for mount in mounts:
         # -x stays on this drive. The exit code is 1 if a file vanished meanwhile, which is normal.
-        p = subprocess.run(["du", "-xk0", "-d", "2", "--", mount], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        p = subprocess.run(["du", "-xk0", "-d", "3", "--", mount], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.DEVNULL, timeout=_TIMEOUT_S, env={"PATH": os.environ.get("PATH", os.defpath), "LC_ALL": "C"})  # fmt: skip
         out["mounts"][mount] = _tree(mount, p.stdout.decode(errors="replace"))
     return out
 
 
 def _tree(mount: str, text: str) -> list[Folder]:
-    top: dict[str, int] = {}
-    below: dict[str, list[list]] = {}
+    root: dict = {}  # name: [KB, the same again for what is inside]
     for entry in text.split("\0"):
         kb, _, path = entry.partition("\t")
-        parts = path.removeprefix(mount).strip("/").split("/")
+        parts = [_clean(p) for p in path.removeprefix(mount).strip("/").split("/")]
         if not kb.isdigit() or parts == [""]:
             continue
-        name = _clean(parts[-1])
-        if len(parts) == 1:
-            top[name] = int(kb)
-        else:
-            below.setdefault(_clean(parts[0]), []).append([name, int(kb)])
-    return _biggest([[name, kb, _biggest(below.get(name, []))] for name, kb in top.items()])
+        level = root
+        for p in parts[:-1]:  # du prints what is inside a folder before the folder itself
+            level = level.setdefault(p, [0, {}])[1]
+        level.setdefault(parts[-1], [0, {}])[0] = int(kb)
+    return _biggest(root, _KEEP)
 
 
 def _clean(name: str) -> str:
     return "".join(c if c.isprintable() else "?" for c in name)
 
 
-def _biggest(items: list[list]) -> list[list]:
-    items = sorted(items, key=lambda i: -i[1])
-    rest = items[_KEEP:]
-    if not rest:
-        return items
-    return [*items[:_KEEP], [None, sum(i[1] for i in rest), *([[]] if len(rest[0]) == 3 else [])]]
+def _biggest(level: dict, keep: tuple[int, ...]) -> list[Folder]:
+    items = sorted(level.items(), key=lambda i: -i[1][0])
+    out = [[name, kb, _biggest(inside, keep[1:]) if inside else []] for name, (kb, inside) in items[: keep[0]]]
+    if rest := items[keep[0] :]:
+        out.append([None, sum(kb for _, (kb, _) in rest), []])
+    return out
 
 
 def check(data: object) -> dict:
     """Raises ValueError unless this is what `scan` returns."""
     try:
         for mount, top in data["mounts"].items():  # type: ignore[index]
-            for name, kb, below in top:
-                for n, k in [(name, kb), *below]:
-                    if not isinstance(mount, str) or not isinstance(k, int) or not (n is None or isinstance(n, str)):
-                        raise ValueError("not a folder list")
+            if not isinstance(mount, str):
+                raise ValueError("not a folder list")
+            _check(top)
         return {"time": int(data["time"]), "mounts": data["mounts"]}  # type: ignore[index]
-    except (TypeError, KeyError, AttributeError) as e:
+    except (TypeError, KeyError, AttributeError, RecursionError) as e:
         raise ValueError("not a folder list") from e
+
+
+def _check(items: list) -> None:
+    for name, kb, *inside in items:  # a list from before the third level has nothing inside the second
+        if not isinstance(kb, int) or not (name is None or isinstance(name, str)) or len(inside) > 1:
+            raise ValueError("not a folder list")
+        if inside:
+            _check(inside[0])
 
 
 def read(path: Path = FILE) -> dict | None:

@@ -527,14 +527,15 @@ class Folders(unittest.TestCase):
             data = folders.check(json.loads(json.dumps(folders.scan([d]))))
             top = data["mounts"][d]
             self.assertEqual([f[0] for f in top], ["big", "small"])
-            self.assertEqual([f[0] for f in top[0][2]], ["one", "two?lines"])  # two levels, no line breaks
+            self.assertEqual([f[0] for f in top[0][2]], ["one", "two?lines"])  # no line breaks
             self.assertGreaterEqual(top[0][2][0][1], 350)
             self.assertEqual(top[1][2], [])
+            self.assertEqual([f[0] for f in top[0][2][0][2]], ["deep"])  # three levels
 
     def test_root_mount_and_many_folders(self):
-        text = "".join(f"{i}\t/d{i}\0" for i in range(1, 51)) + "7\t/d50/x\0" + "999\t/\0"
+        text = "".join(f"{i}\t/d{i}\0" for i in range(1, 51)) + "2\t/d50/x/y/\0".replace("y/", "y") + "7\t/d50/x\0" + "999\t/\0"
         top = folders._tree("/", text)
-        self.assertEqual((len(top), top[0], top[-1]), (41, ["d50", 50, [["x", 7]]], [None, 55, []]))
+        self.assertEqual((len(top), top[0], top[-1]), (41, ["d50", 50, [["x", 7, [["y", 2, []]]]]], [None, 55, []]))
         folders.check({"time": 1, "mounts": {"/": top}})
 
     def test_bad_file(self):
@@ -555,15 +556,15 @@ class Folders(unittest.TestCase):
                                  probe.Disk("/mnt/x-7d", 10**7, 10**6, 10)], drives=probe._parse_lsblk(LSBLK))  # fmt: skip
         host, _ = collect.loads(collect.dumps(host, []))
         snap = Snapshot(T0, host, [])
-        tree = [["data", 900, [[f"s{i}", 30] for i in range(30)]], ["b|c", 50, []], [None, 5, []]]
+        tree = [["data", 900, [["s", 99, [["t", 9, []]]], *[[f"s{i}", 25] for i in range(30)]]], ["b|c", 50, []], [None, 5, []]]
         found = {"time": T0, "mounts": {"/mnt/b1": tree}}
         page = drives.disks(1024, 768, snap, {}, T0)
         self.assertEqual([t for _, t in page.targets], ["overview", "disk:/mnt/b1", "disk:/mnt/x-7d", "drive:sdb"])
         page = drives.drive(1024, 768, snap, "disk:/mnt/b1", found, {}, T0)
-        self.assertEqual([t for _, t in page.targets], ["disks", "disk:/mnt/b1\ndata", "disk:/mnt/b1\nb|c"])
-        self.assertEqual((page.hit(100, 50), page.hit(800, 500), page.hit(400, 50)), ("disks", None, None))
+        self.assertEqual([t for _, t in page.targets], ["disks", "disk:/mnt/b1\ndata", "disk:/mnt/b1\nb|c", *[f"disk:/mnt/b1\ndata\n{n}" for n in ("s", "s0", "s1", "s2", "s3", "s4", "s5")]])
+        self.assertEqual((page.hit(100, 50), page.hit(900, 500), page.hit(400, 50)), ("disks", None, None))
         for size in ((1024, 768), (800, 480)):
-            for target in ("disk:/mnt/b1\nb|c", "disk:/mnt/b1\ngone", "disk:/mnt/x-7d", "disk:/gone", "drive:sdb", "drive:gone"):
+            for target in ("disk:/mnt/b1\nb|c", "disk:/mnt/b1\ndata\ns", "disk:/mnt/b1\ndata\ns3", "disk:/mnt/b1\ngone", "disk:/mnt/x-7d", "disk:/gone", "drive:sdb", "drive:gone"):
                 for f in (found, None):
                     page = drives.drive(*size, snap, target, f, {}, T0)
                     self.assertEqual(page.hit(5, 5), "disks")
@@ -795,7 +796,7 @@ class Screen(unittest.TestCase):
             snap = Snapshot(T0, host, services)
             samples = [Sample(T0 - 60, 100, 100, 101), Sample(T0, 100, 100, 101)]
             rates = usage.Rates(100.0, [100.0] * 256, {g.name: 25600.0 for g in use.groups}, {}, (10**10, 10**10))
-            tree = {"time": T0, "mounts": {m.mount: [[long, 10**12, [[long, 10**12]]]] for m in mounts}}
+            tree = {"time": T0, "mounts": {m.mount: [[long, 10**12, [[long, 10**12, [[long, 10**12, []]] * 12]] * 12]] * 12 for m in mounts}}
             for size in ((1024, 768), (800, 480)):
                 for n, draw in enumerate((
                     lambda: pages.overview(*size, snap, T0),

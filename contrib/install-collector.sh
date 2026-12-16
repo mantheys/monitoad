@@ -5,7 +5,7 @@
 #   *.key              one API key per file: immich.key, paperless.key, syncthing.key (optional)
 # Usage: install-collector.sh NETWORK UID [folders]    for example: install-collector.sh 192.0.2.0/24 5900
 # NETWORK is where the display may connect from. UID must be free, also inside containers.
-# With "folders", root also measures the folders on every drive once a day, two levels deep.
+# With "folders", root also measures the folders on every drive once a day, three levels deep.
 # It creates one account that can only run monitoad-collect. Running it again updates it.
 set -eu
 [ "$(id -u)" = 0 ] && { [ $# -eq 2 ] || [ "$*" = "$1 $2 folders" ]; } || { sed -n '2,10s/^# \{0,1\}//p' "$0"; exit 2; }

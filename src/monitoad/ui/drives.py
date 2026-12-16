@@ -11,6 +11,7 @@ from .pages import AMBER, BLUE, CARD, LINE, MUTE, RED, TXT, Box, Canvas, Page, _
 Stored = dict[str, list]
 Speeds = dict[str, tuple[float, float]]
 _SEP = "\n"  # between mount and folder in a page id: names in the folder list cannot hold it
+_OWN = "\0files"  # the entry for files that are not in a folder; no real name can be this
 _BUS = {"usb": "USB", "nvme": "NVMe", "sata": "SATA", "ata": "SATA", "sas": "SAS", "mmc": "SD card"}
 
 
@@ -99,7 +100,7 @@ def drive(width: int, height: int, snap: Snapshot, page_id: str, folders: dict |
     kind, _, rest = page_id.partition(":")
     if kind == "drive":
         return _idle(width, height, snap, rest, now)
-    mount, _, chosen = rest.partition(_SEP)
+    mount, *chosen = rest.split(_SEP)
     d = next((d for d in snap.host.disks if d.mount == mount), None)
     c = Canvas(width, height)
     page = Page(c.image, c.targets)
@@ -112,7 +113,7 @@ def drive(width: int, height: int, snap: Snapshot, page_id: str, folders: dict |
     _disk(c, snap, d, about or d.mount, 146, 138, start, stored, speeds, now)
 
     top = (folders or {}).get("mounts", {}).get(mount)
-    y, w = 298.0, (c.w - 100) / 2
+    y = 298.0
     h = c.h - 60 - y
     if not top:
         c.card(40, y, c.w - 80, h)
@@ -122,26 +123,51 @@ def drive(width: int, height: int, snap: Snapshot, page_id: str, folders: dict |
         else:
             c.text(62, y + 20, "no folders" if top == [] else "measured with the next daily run", 20, MUTE)
     else:
-        picked = next((f for f in top if f[0] is not None and f[0] == chosen), top[0])
-        boxes = _list(c, "FOLDERS", top, 40, y, w, h, picked)
-        page.targets += [(box, f"disk:{mount}{_SEP}{f[0]}") for box, f in boxes]
-        below = list(picked[2])
-        own = picked[1] - sum(f[1] for f in below)
-        if below and own > max(1024, picked[1] / 100):
-            below.append(["files directly in it", own])
-            below.sort(key=lambda f: -f[1])
-        _list(c, f"IN {picked[0]}", below, 60 + w, y, w, h, None, picked[1])
+        gap = 14
+        w = (c.w - 80 - 2 * gap) / 3
+        items: list | None = top
+        title, total, path = "FOLDERS", None, f"disk:{mount}"
+        for column in range(3):
+            real = [f for f in items or [] if f[0] not in (None, _OWN)]
+            want = chosen[column] if column < len(chosen) else None
+            picked = next((f for f in real if f[0] == want), real[0] if real else None) if column < 2 else None
+            boxes = _list(c, title, items, 40 + column * (w + gap), y, w, h, picked, total)
+            page.targets += [(box, f"{path}{_SEP}{f[0]}") for box, f in boxes]
+            if picked is None:
+                title, items, total = "", [], None
+                continue
+            title, total, path = f"IN {picked[0]}", picked[1], f"{path}{_SEP}{picked[0]}"
+            items = _inside(picked)
     footer(c, snap, f"folders measured {_when(folders['time'], now)}, tap one to open it" if top and folders else "")
     return page
 
 
-def _list(c: Canvas, title: str, items: list, x: float, y: float, w: float, h: float, picked: list | None,
+def _label(name: str | None) -> str:
+    return "smaller folders" if name is None else "loose files" if name == _OWN else name
+
+
+def _inside(folder: list) -> list | None:
+    """What is in a folder, with its own files as one entry. None: not measured that deep yet."""
+    if len(folder) < 3:
+        return None
+    inside = list(folder[2])
+    own = folder[1] - sum(f[1] for f in inside)
+    if inside and own > max(1024, folder[1] / 100):
+        inside.append([_OWN, own])
+        inside.sort(key=lambda f: -f[1])
+    return inside
+
+
+def _list(c: Canvas, title: str, items: list | None, x: float, y: float, w: float, h: float, picked: list | None,
           total: int | None = None) -> list[tuple[Box, list]]:  # fmt: skip
     """Folders with bars, biggest first. Returns where the ones that can be tapped are."""
     c.card(x, y, w, h)
     c.text(x + 22, y + 14, title, 18, MUTE, max_w=w - 44)
+    if not title:
+        return []
     if not items:
-        c.text(x + 22, y + 48, "no folders, only files", 18, MUTE)
+        c.text(x + 22, y + 48, "measured with the next daily run" if items is None else "no folders, only files", 18, MUTE, max_w=w - 44)
+        return []
     step, top = 44, y + 42
     room = max(1, int((h - 48) // step))
     shown = items if len(items) <= room else items[: room - 1]
@@ -152,15 +178,16 @@ def _list(c: Canvas, title: str, items: list, x: float, y: float, w: float, h: f
         if picked is item:
             c.card(x + 8, top - 2, w - 16, step - 2, LINE, 10)
         vw = c.text(x + w - 22, top + 3, size(kb * 1024), 19, bold=True, right=True)
-        c.text(x + 22, top + 3, "smaller folders" if name is None else name, 19, MUTE if name is None else TXT, max_w=w - 60 - vw)
+        c.text(x + 22, top + 3, _label(name), 19, MUTE if name in (None, _OWN) else TXT, max_w=w - 60 - vw)
         c.card(x + 22, top + 30, w - 44, 6, CARD if picked is item else LINE, 3)
         c.card(x + 22, top + 30, max(6.0, (w - 44) * min(1.0, kb / total)), 6, BLUE, 3)
-        if picked is not None and name is not None:
+        if picked is not None and name not in (None, _OWN):
             boxes.append((c.px((x, top - 2, x + w, top + step - 2)), item))
         top += step
     if rest := items[len(shown):]:
-        c.text(x + 22, top + 8, f"and {len(rest)} more", 18, MUTE)
-        c.text(x + w - 22, top + 8, size(sum(i[1] for i in rest) * 1024), 18, MUTE, right=True)
+        vw = c.text(x + w - 22, top + 8, size(sum(i[1] for i in rest) * 1024), 18, MUTE, right=True)
+        more = _label(None) if any(i[0] is None for i in rest) else f"and {len(rest)} more"
+        c.text(x + 22, top + 8, more, 18, MUTE, max_w=w - 60 - vw)
     return boxes
 
 

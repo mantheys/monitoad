@@ -25,7 +25,7 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
   ran. One that failed, was skipped or is overdue turns the top of the screen red.
 - **Shows what uses the machine.** Memory and processor time for each service or container, every
   sensor, disk speeds, and failed system services. No root or Docker access is needed.
-- **Shows what fills a drive.** Two levels of folders with their sizes, if you allow the collector's
+- **Shows what fills a drive.** Three levels of folders with their sizes, if you allow the collector's
   [daily job](docs/COLLECTOR.md#folder-sizes). Drives that are connected but not mounted are listed too.
 - **Remembers.** Graphs go back 7 days. Daily disk use is kept for 400 days and gives an estimate of when a
   disk is full.

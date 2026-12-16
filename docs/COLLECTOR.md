@@ -45,12 +45,12 @@ collector, the display keeps it next to its own state file.
 Add the word `folders` to the install command to fill the page of each drive:
 `sh install-collector.sh 192.0.2.0/24 5900 folders`
 
-A systemd timer then measures two levels of folders on every mounted drive, once a day at 07:00
+A systemd timer then measures three levels of folders on every mounted drive, once a day at 07:00
 with low priority. Only root can see every folder, so this one job runs as root. It has no
 network access and no right to change other accounts' files. Network drives are skipped.
 
 The display, and anyone who takes it, can then read the names of those folders, such as the
-home folders on the system disk. Later updates keep the job without the extra word.
+folders in each home folder on the system disk. Later updates keep the job without the extra word.
 
 ## Let displays update themselves
 

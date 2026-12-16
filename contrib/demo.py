@@ -94,8 +94,8 @@ start = {"/": (NOW - 18000, 92773437), "/srv/media": (NOW - 18000, 1423000000)}
 stored = {"/srv/media": [[today - 30 + i, 1425781250 - (30 - i) * 4200000, 1953125000] for i in range(30)]}
 drives.disks(1024, 768, snap, start, NOW, stored, RATES.disks).image.save(f"{out}/disks.png")
 G = 2**20
-tree = [["photos", 890 * G, [["2025", 310 * G], ["2024", 262 * G], ["2023", 170 * G], ["2022", 96 * G], ["albums", 41 * G]]],
-        ["videos", 356 * G, [["family", 220 * G], ["trips", 136 * G]]], ["music", 74 * G, []], ["documents", 31 * G, []], ["books", 8 * G, []]]  # fmt: skip
+tree = [["photos", 890 * G, [["2025", 310 * G, [["summer", 121 * G, []], ["wedding", 84 * G, []], ["hiking", 52 * G, []], ["phone", 47 * G, []]]], ["2024", 262 * G, []], ["2023", 170 * G, []], ["2022", 96 * G, []], ["albums", 41 * G, []]]],
+        ["videos", 356 * G, [["family", 220 * G, []], ["trips", 136 * G, []]]], ["music", 74 * G, []], ["documents", 31 * G, []], ["books", 8 * G, []]]  # fmt: skip
 drives.drive(1024, 768, snap, "disk:/srv/media", {"time": NOW - 13 * H, "mounts": {"/srv/media": tree}}, start, NOW, stored,
              RATES.disks).image.save(f"{out}/drive.png")  # fmt: skip
 metrics.cpu(1024, 768, snap, samples, RATES, NOW).image.save(f"{out}/cpu.png")
