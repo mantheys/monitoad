@@ -1,0 +1,18 @@
+name: Support a service
+description: Ask for a service monitoad should recognise
+body:
+  - type: input
+    id: service
+    attributes:
+      label: Service and version
+    validations:
+      required: true
+  - type: textarea
+    id: show
+    attributes:
+      label: What should the dashboard show about it?
+  - type: textarea
+    id: api
+    attributes:
+      label: How can it be detected and read?
+      description: An address that answers without a login, and API calls that only read, if you know them.

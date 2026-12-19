@@ -1,0 +1,24 @@
+name: Something does not work
+description: A wrong number, a crash, a page that looks broken
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: monitoad version
+      description: "`monitoad --version`"
+  - type: textarea
+    id: setup
+    attributes:
+      label: Display and server
+      description: Device and screen size, server distribution, and whether you use the collector.
+  - type: textarea
+    id: log
+    attributes:
+      label: Output or a picture
+      description: "`monitoad png out.png` draws the page. Check it for anything private before you attach it."
