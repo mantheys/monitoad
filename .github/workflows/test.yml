@@ -1,0 +1,35 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Fonts the pages are drawn with
+        run: sudo apt-get install -y --no-install-recommends fonts-dejavu-core
+      - name: Install as a user would
+        run: python -m pip install .
+      - name: Command line works from the installed package
+        run: |
+          cd "$RUNNER_TEMP"
+          monitoad --version
+          monitoad --help
+          monitoad png overview.png
+      - name: Tests
+        run: PYTHONPATH=src python -m unittest discover tests
+      - name: Server program builds
+        run: sh contrib/build-collector.sh
