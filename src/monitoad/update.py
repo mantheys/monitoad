@@ -25,6 +25,9 @@ COMMAND = "app"  # the one word monitoad-collect listens to
 _ENV = "MONITOAD_APP"
 _TRY = """
 import sys
+import monitoad
+if not monitoad.__file__.startswith(sys.argv[2] + "/"):
+    sys.exit(f"not a monitoad file; Python found the one in {monitoad.__file__}")
 from monitoad import __main__, config, display, touch
 from monitoad.ui import drives, metrics, pages
 config.load(sys.argv[1] or None)
@@ -98,7 +101,7 @@ class Updater:
 
     def _problem(self, path: str) -> str:
         """Why this file cannot run here with our config, or ""."""
-        cmd = [sys.executable, "-c", _TRY, self.config_path or ""]
+        cmd = [sys.executable, "-c", _TRY, self.config_path or "", path]
         try:
             p = subprocess.run(cmd, env=self._env(path), capture_output=True, timeout=120)
         except (OSError, subprocess.TimeoutExpired) as e:
