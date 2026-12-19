@@ -11,9 +11,14 @@ Point it at a server over SSH. It finds the services running there and shows the
 for the [system](docs/system.png) and [history](docs/history.png) pages.
 The top turns [red](docs/problem.png) when something is wrong.*
 
-**Status: early.** Detection and up/down status work against one real server running Immich,
-Paperless-ngx and Syncthing. Counts with an API key are confirmed for all three, on that same server. The only display tested is an iPad 2 (2011, 468 MB of RAM) booted into
-Linux: drawing a page takes about 0.1 seconds there, and touch works.
+It is for anyone who runs services like Immich, Paperless-ngx or Syncthing at home and has an old
+screen lying around: a Raspberry Pi with a small display, an old laptop, or a tablet that boots Linux.
+The screen becomes a wall monitor for the server, with no browser and almost no memory needed.
+
+**Status: young, and used every day on one setup.** It is tested against one server running Immich,
+Paperless-ngx and Syncthing, and on one display, an iPad 2 (2011, 468 MB of RAM) booted into Linux. Drawing
+a page takes about 0.1 seconds there. Reports from other hardware are very welcome, see
+[CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## What it does
 
@@ -50,23 +55,54 @@ Linux: drawing a page takes about 0.1 seconds there, and touch works.
 - It shows one server, on 32-bit landscape framebuffers only.
 - It finds plain HTTP services. For one that is only reachable through HTTPS, set its `url`.
 
-## Try it
+## Quick start
 
-You need Python 3.11+, Pillow and the DejaVu fonts. From a checkout:
+You need Python 3.11 or newer and the DejaVu fonts (`fonts-dejavu-core` on Debian and Ubuntu,
+`font-dejavu` on Alpine). Pillow is installed with monitoad.
+
+**1. Try it without a screen.** On the server itself, or any Linux machine:
 
 ```sh
-export PYTHONPATH=src
-python3 -m monitoad detect         # what is running on this machine?
-python3 -m monitoad png out.png    # draw the dashboard to a file
-sudo -E python3 -m monitoad run    # show it on the framebuffer
+pip install git+https://github.com/mantheys/monitoad
+monitoad detect          # which services are running here?
+monitoad png out.png     # draw the dashboard to a picture
+monitoad png cpu.png --page cpu
 ```
 
-For a remote server, copy [examples/config.toml](examples/config.toml) to
-`~/.config/monitoad/config.toml` and set `host`. SSH must already work without a
-prompt, and the host key must already be known: connect once by hand first.
+**2. Show it on a screen.** On the machine with the screen, check that it has a framebuffer:
+`ls /dev/fb*` should list `/dev/fb0`. A desktop session draws over it, so stop that first, or boot
+to a text console. Then:
 
-To try changes on a display while you work, use [contrib/push.sh](contrib/push.sh).
-Service files for systemd and OpenRC are in [contrib/](contrib/).
+```sh
+sudo monitoad run
+```
+
+**3. Point it at your server.** Create an account on the server for the dashboard, for example
+`dashboard`, and give the display an SSH key for it. Connect once by hand, so the host key is known.
+Then copy [examples/config.toml](examples/config.toml) to `~/.config/monitoad/config.toml`
+(or `/etc/monitoad/config.toml` when it runs as a service) and set `host`.
+
+**4. Start it with the machine.** Service files for systemd and OpenRC are in [contrib/](contrib/).
+
+**5. Optional, recommended:** install the [collector](docs/COLLECTOR.md) on the server. Then API keys
+stay on the server, the display's login can run only one read-only program, and you get history graphs,
+folder sizes and updates of the display from the server.
+
+### Which screens work
+
+| Works | Does not work yet |
+|---|---|
+| Any Linux framebuffer with 32-bit colour, in landscape | 16-bit colour, as many small SPI screens for the Raspberry Pi use |
+| Raspberry Pi with an HDMI or DSI screen | Portrait screens |
+| Old laptops, with the desktop stopped | Screens without a framebuffer, only DRM (`ls /dev/dri`) |
+| Tablets and phones that boot mainline Linux | Android or iOS as they come; use a browser dashboard there |
+
+Pages are laid out for 1024x768 and scale to other sizes. At 800x480 the smallest text gets hard to read.
+Touch is optional: without it, the overview stays
+on screen.
+
+To work on monitoad from a checkout, see [CONTRIBUTING.md](CONTRIBUTING.md). To try changes on a display
+while you work, use [contrib/push.sh](contrib/push.sh).
 
 ## API keys
 
@@ -88,6 +124,14 @@ counts and health. Put each key in its own file and name it in `api_key_file`.
 - Anyone who takes the display has its SSH key and API keys. To keep the keys on the server and
   limit that login to one command, use the [collector](docs/COLLECTOR.md).
 
+With `self_update = true`, whoever is root on the server can run code on the display. It is off by
+default. See [SECURITY.md](SECURITY.md), also to report a problem privately.
+
+## Contributing
+
+New services, other screens and reports from your hardware are all welcome. See
+[CONTRIBUTING.md](CONTRIBUTING.md) and [docs/MODULES.md](docs/MODULES.md).
+
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE).
