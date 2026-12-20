@@ -18,7 +18,7 @@ from unittest import mock
 
 from PIL import Image
 
-from monitoad import backups, collect, config, folders, history, night, probe, touch, update, usage
+from monitoad import backups, collect, config, folders, groups, history, night, probe, touch, update, usage
 from monitoad.core import Monitor, Sample, Service, Snapshot, problems
 from monitoad.modules import ALL, DOWN, UP, WARN, Reading, Row
 from monitoad.ui import drives, metrics, pages
@@ -941,6 +941,68 @@ class Config(unittest.TestCase):
                      "[display]\nnight='23-7'", "[display]\nnight='sunset-07:00'", "[display]\nlocation=[91, 0]", "[display]\nnight_brightness=101", "[server]\nbackup_names={a=1}"):  # fmt: skip
             with self.assertRaises(config.ConfigError):
                 self.load(text)
+
+
+class Groups(unittest.TestCase):
+    """Own services made of systemd units."""
+
+    def group(self, url=""):
+        return groups.Group("game", config.GroupConfig("Game server", ["xvfb", "sunshine.service"], url))
+
+    def units(self, xvfb="active", sunshine="active", sub="running", restarts="0"):
+        text = (f"Id=xvfb.service\nLoadState=loaded\nActiveState={xvfb}\nSubState={sub}\nNRestarts=0\n\n"
+                f"Id=sunshine.service\nLoadState=loaded\nActiveState={sunshine}\nSubState={sub}\nNRestarts={restarts}\n")  # fmt: skip
+        return probe.parse_units(text)
+
+    def test_config(self):
+        text = '[groups.game]\nname = "Game server"\nunits = ["xvfb", "sunshine.service"]\nurl = "https://127.0.0.1:47990/"\n'
+        cfg = Config.load(self, text)
+        self.assertEqual(cfg.groups["game"].units, ["xvfb", "sunshine.service"])
+        for bad in ('[groups.Game]\nunits=["a"]', "[groups.a]\nunits=[]", '[groups.a]\nunits=["a b"]',
+                    '[groups.a]\nunits=["a"]\nurl="file:///etc"', '[groups.a]\nunits=["a"]\nport=1'):  # fmt: skip
+            with self.assertRaises(config.ConfigError, msg=bad):
+                Config.load(self, bad)
+
+    def test_states(self):
+        g = self.group()
+        self.assertEqual(g.units, ["xvfb.service", "sunshine.service"])
+        self.assertEqual(g.reading(self.units(), None, {}).state, UP)
+        one = g.reading(self.units(sunshine="inactive"), None, {})
+        self.assertEqual((one.state, one.summary), (WARN, "sunshine stopped"))
+        self.assertEqual(g.reading(self.units("inactive", "failed"), None, {}).state, DOWN)
+        self.assertEqual(g.reading({}, None, {}).summary, "stopped")
+        gone = probe.parse_units("Id=xvfb.service\nLoadState=not-found\nActiveState=inactive\n")
+        self.assertIn(Row("xvfb", "not installed", DOWN), g.reading(gone, None, {}).rows)
+        self.assertEqual(g.reading(self.units(sunshine="activating", sub="auto-restart"), None, {}).summary, "sunshine restarting")
+
+    def test_web_port(self):
+        g = self.group("https://127.0.0.1:47990/")
+        self.assertTrue(g.signature.insecure)
+        self.assertFalse(self.group("https://example.org/").signature.insecure)
+        self.assertEqual(g.reading(self.units(), probe.Response(401), {}).state, UP)  # any answer counts
+        silent = g.reading(self.units(), probe.Response(), {})
+        self.assertEqual((silent.state, silent.summary), (WARN, "web port silent"))
+
+    def test_restart_loop(self):
+        g, seen = self.group(), {}
+        for i, n in enumerate((10, 11, 12, 13)):
+            seen = groups.track_restarts(seen, self.units(restarts=str(n)), T0 + 60 * i)
+        loop = g.reading(self.units(restarts="13"), None, seen)
+        self.assertEqual((loop.state, loop.summary), (WARN, "sunshine restarting"))
+        self.assertIn(Row("Restarts since boot", "13"), loop.rows)
+        later = groups.track_restarts(seen, self.units(restarts="13"), T0 + 3600)
+        self.assertEqual(g.reading(self.units(restarts="13"), None, later).state, UP)
+
+    def test_script_and_collector(self):
+        script = probe.Script()
+        script.units(["xvfb.service", "a;b", "-x"])
+        self.assertIn("-- xvfb.service -x", script.text())
+        self.assertNotIn("a;b", script.text())
+        script.http("g web", "https://127.0.0.1:1/", probe.Request("/", insecure=True))
+        self.assertIn("\ninsecure\n", script.text())
+        s = Service(self.group(), None, self.group().reading(self.units(), None, {}))
+        _, back = collect.loads(collect.dumps(probe.Host(), [s]))
+        self.assertEqual((back[0].module.id, back[0].module.name, back[0].reading.state), ("group-game", "Game server", UP))
 
 
 if __name__ == "__main__":

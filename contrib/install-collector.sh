@@ -38,13 +38,16 @@ for key in immich paperless syncthing; do
     install -o root -g "$user" -m 640 "$key.key" "$etc/keys/$key.key"
     rm -f "$key.key"
 done
-keep=$(grep '^backup_timers *= *\[.*\]$' "$etc/collector.toml" 2>/dev/null || true)  # the only setting an update keeps
+# An update keeps backup_timers and the [groups.*] tables, and rewrites the rest.
+keep=$(grep '^backup_timers *= *\[.*\]$' "$etc/collector.toml" 2>/dev/null || true)
+groups=$(awk '/^\[/ { g = ($0 ~ /^\[groups\.[a-z0-9-]+\][ \t]*$/) } g' "$etc/collector.toml" 2>/dev/null || true)
 {
     printf '[server]\nstate_file = "%s/state/services.json"\n' "$home"
     [ -z "$keep" ] || printf '%s\n' "$keep"
     for key in immich paperless syncthing; do
         [ ! -s "$etc/keys/$key.key" ] || printf '\n[services.%s]\napi_key_file = "%s/keys/%s.key"\n' "$key" "$etc" "$key"
     done
+    [ -z "$groups" ] || printf '\n%s\n' "$groups"
 } > "$etc/collector.toml"
 chown root:"$user" "$etc/collector.toml"
 chmod 640 "$etc/collector.toml"

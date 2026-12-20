@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,6 +35,19 @@ class ServiceConfig:
 
 
 @dataclass
+class GroupConfig:
+    """Systemd units shown together as one service. See groups.py."""
+
+    name: str = ""
+    units: list[str] = field(default_factory=list)
+    url: str = ""  # optional: an address on the server that must answer
+
+
+_GROUP = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
+_UNIT = re.compile(r"[A-Za-z0-9@_:.-]{1,100}")
+
+
+@dataclass
 class Config:
     host: str = "local"  # "local", or anything ssh accepts: "user@host" or an ssh_config alias
     collector: bool = False  # the SSH login runs monitoad-collect, see docs/COLLECTOR.md
@@ -54,6 +68,7 @@ class Config:
     night_brightness: int = 5  # percent
     state_file: str = "~/.local/state/monitoad/services.json"
     services: dict[str, ServiceConfig] = field(default_factory=dict)
+    groups: dict[str, GroupConfig] = field(default_factory=dict)
 
     def dim_steps(self) -> list[tuple[night.Span, int]]:
         steps = ((self.night, self.night_brightness), (self.evening, self.evening_brightness))
@@ -67,7 +82,7 @@ def _build(cls, data: dict, where: str):
     """Make a dataclass from a table, rejecting unknown keys and wrong types."""
     kwargs = {}
     for key, value in data.items():
-        if key not in cls.__dataclass_fields__ or key == "services":
+        if key not in cls.__dataclass_fields__ or key in ("services", "groups"):
             raise ConfigError(f"unknown setting {where}.{key}")
         default = cls.__dataclass_fields__[key].default
         if isinstance(default, bool) != isinstance(value, bool) or (
@@ -92,6 +107,7 @@ def load(path: str | None) -> Config:
         raise ConfigError(f"{path}: {e}") from e
 
     services = raw.pop("services", {})
+    groups = raw.pop("groups", {})
     flat: dict = {}
     for section in ("server", "display"):
         flat.update(raw.pop(section, {}))
@@ -123,4 +139,12 @@ def load(path: str | None) -> Config:
     except ValueError as e:
         raise ConfigError(f"night or evening: {e}") from e
     cfg.services = {k: _build(ServiceConfig, v, f"services.{k}") for k, v in services.items()}
+    cfg.groups = {k: _build(GroupConfig, v, f"groups.{k}") for k, v in groups.items()}
+    for k, g in cfg.groups.items():
+        if not _GROUP.fullmatch(k):
+            raise ConfigError(f"groups.{k}: use lowercase letters, digits and hyphens")
+        if not g.units or not isinstance(g.units, list) or not all(isinstance(u, str) and _UNIT.fullmatch(u) for u in g.units):
+            raise ConfigError(f'groups.{k}.units must be a list of unit names such as "nginx" or "nginx.service"')
+        if g.url and not g.url.startswith(("http://", "https://")):
+            raise ConfigError(f"groups.{k}.url must start with http:// or https://")
     return cfg

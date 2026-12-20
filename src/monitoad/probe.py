@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import shlex
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,6 +69,7 @@ mark curl; command -v curl || true
 
 # Network or throwaway filesystems nobody wants a bar for.
 _SKIP_FS = {"tmpfs", "devtmpfs", "overlay", "squashfs", "efivarfs", "vfat", "iso9660", "ramfs"}
+_UNIT = re.compile(r"[A-Za-z0-9@_:.-]{1,100}")
 _URL = re.compile(r"^https?://[A-Za-z0-9._\-\[\]:]+(/[A-Za-z0-9._~/\-?=&%]*)?$")
 
 
@@ -76,6 +78,7 @@ class Request:
     path: str
     headers: dict[str, str] = field(default_factory=dict)
     every: int = 0  # seconds to reuse a good answer, for requests that cost the service work
+    insecure: bool = False  # accept any certificate; only for the server's own loopback address
 
 
 @dataclass
@@ -187,6 +190,14 @@ class Script:
     def host(self, backup_timers: list[str]) -> None:
         self._parts.append(_HOST_SCRIPT + _SYSTEM_SCRIPT + usage.SCRIPT + backups.script(backup_timers))
 
+    def units(self, units: list[str]) -> None:
+        """State and restarts of systemd units; any user may read them."""
+        names = " ".join(shlex.quote(u) for u in units if _UNIT.fullmatch(u))
+        self._parts.append(
+            "mark units\nsystemctl show -p Id,LoadState,ActiveState,SubState,NRestarts -- "
+            f"{names} </dev/null 2>/dev/null\n"
+        )
+
     def listeners(self) -> None:
         self._parts.append(_LISTEN_SCRIPT)
 
@@ -196,6 +207,8 @@ class Script:
             raise ValueError(f"refusing odd URL {url!r}")
         conf = [f"url = {_quote(url)}"]
         conf += [f"header = {_quote(f'{k}: {v}')}" for k, v in req.headers.items()]
+        if req.insecure:
+            conf.append("insecure")
         # -q ignores ~/.curlrc; -K - keeps headers (API keys) out of argv.
         self._parts.append(
             f"mark 'http {name}'\n"
@@ -301,6 +314,16 @@ def parse_gpu(text: str) -> list[Gpu]:
             g.fan_pct = round(100 * int(pwm) / int(pwm_max))
         out[card] = g
     return list(out.values())
+
+
+def parse_units(text: str) -> dict[str, dict[str, str]]:
+    """{unit: {property: value}} from systemctl show, which puts a blank line between units."""
+    out = {}
+    for block in text.strip().split("\n\n"):
+        props = dict(line.partition("=")[::2] for line in block.splitlines() if "=" in line)
+        if props.get("Id"):
+            out[props["Id"]] = props
+    return out
 
 
 def parse_df(text: str) -> list[Disk]:

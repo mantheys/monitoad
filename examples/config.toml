@@ -29,3 +29,10 @@ touch_device = "auto"     # "auto", "none", or /dev/input/eventN
 # url = "http://127.0.0.1:2283"                # skip detection; address as seen from the server
 # expect = true                                # show it as missing when it is not found
 # enabled = false                              # never look for it
+
+# A service monitoad has no module for, made of systemd units. It shows as up when every unit
+# runs and, if url is set, that address answers (any answer, even an error page, counts).
+# [groups.game-server]
+# name = "Game server"
+# units = ["xvfb", "sunshine", "es-de"]   # ".service" may be left out
+# url = "https://127.0.0.1:47990/"         # optional; self-signed certificates are fine on 127.0.0.1

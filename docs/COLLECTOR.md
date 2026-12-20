@@ -33,7 +33,9 @@ ssh_options = ["-i", "/etc/monitoad/display"]
 ```
 
 To name the backup timers to watch, add a line such as `backup_timers = ["nas-backup.timer"]`
-under `[server]` in `/etc/monitoad/collector.toml`. An update keeps that line and nothing else.
+under `[server]` in `/etc/monitoad/collector.toml`. Unit groups, your own services made of systemd
+units, go in the same file as `[groups.name]` tables, as in [examples/config.toml](../examples/config.toml).
+An update keeps that line and those tables, and nothing else.
 
 ## History
 

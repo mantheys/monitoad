@@ -40,12 +40,15 @@ a page takes about 0.1 seconds there. Reports from other hardware are very welco
 - **Needs no browser, X or Wayland.** It writes to `/dev/fb0` and reads taps from
   `/dev/input`. It uses Python and Pillow, and about 30 MB of memory.
 - **Dims in two steps**, evening and night, at fixed times or following the sun, if the screen has a backlight Linux can control. A tap wakes it.
+- **Shows your own services too.** Name a few systemd units as a group, such as a game streaming
+  setup, and it is shown with the others: up when every unit runs and its web port answers, with
+  stopped units and restart loops called out. See `[groups]` in [examples/config.toml](examples/config.toml).
 - **Is modular.** One service is one Python file of about 50 lines. See
   [docs/MODULES.md](docs/MODULES.md).
 
 ## What it does not do
 
-- It knows three services so far. If you have a browser on the display,
+- It recognises three services by itself so far; others can be added as unit groups. If you have a browser on the display,
   [Homepage](https://github.com/gethomepage/homepage) supports far more.
 - It sends no alerts. Use [Beszel](https://github.com/henrygd/beszel) for that.
 - It records history only while a display is reading, so a switched-off display leaves a gap.

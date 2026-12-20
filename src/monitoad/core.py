@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import backups, folders, history, modules, probe, transport, usage
+from . import backups, folders, groups, history, modules, probe, transport, usage
 from .config import Config
 from .modules import DOWN, Module, Reading
 
@@ -88,6 +88,8 @@ class Monitor:
     def __init__(self, cfg: Config) -> None:
         self.cfg = cfg
         self.mods = [m for m in modules.ALL if cfg.service(m.id).enabled]
+        self.groups = [groups.Group(k, g) for k, g in cfg.groups.items()]
+        self.restarts: dict[str, list] = {}  # unit: [[time, restarts since boot], ...], for restart loops
         self.found: dict[str, str] = {m.id: u for m in self.mods if (u := cfg.service(m.id).url)}
         self.scanned = False
         self.cache: dict[tuple[str, str], tuple[float, probe.Response]] = {}
@@ -244,6 +246,11 @@ class Monitor:
                     else:
                         script.http(f"{m.id} {name}", url, req)
                 active.append((m, url, reqs, kept, key is not None))
+        if self.groups:
+            script.units([u for g in self.groups for u in g.units])
+        for g in self.groups:
+            if g.url:
+                script.http(f"{g.id} web", g.url, g.signature)
         sections = script.split(transport.run(self.cfg, script.text(), 15 + 4 * script.n_http))
 
         services = []
@@ -259,6 +266,14 @@ class Monitor:
             s = Service(m, url, reading, has_key=has_key)
             s.seconds = next((r.seconds for n, r in live.items() if reqs[n] == m.signature), None)
             services.append(s)
+        if self.groups:
+            units = probe.parse_units(sections.get("units", ""))
+            self.restarts = groups.track_restarts(self.restarts, units, time.time())
+            for g in self.groups:
+                web = script.response(sections, f"{g.id} web") if g.url else None
+                s = Service(g, g.url, g.reading(units, web, self.restarts))
+                s.seconds = web.seconds if web else None
+                services.append(s)
         for m in self.mods:
             if m.id not in self.found and self.cfg.service(m.id).expect:
                 services.append(Service(m, None, Reading(DOWN, "not found")))

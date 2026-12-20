@@ -104,6 +104,7 @@ def collect(config_path: str) -> str:
         mon.scanned = True
         mon.found = {**old["found"], **mon.found}
         mon.cache = {(m, n): (ts, probe.Response(**r)) for m, n, ts, r in old["cache"]}
+        mon.restarts = old.get("restarts", {})
     except (OSError, ValueError, TypeError, KeyError):
         pass
     if not 0 <= time.time() - scan_ts < RESCAN_S:
@@ -119,6 +120,7 @@ def collect(config_path: str) -> str:
         "found": mon.found,
         "bucket": mon.store.bucket,
         "cache": [[m, n, ts, asdict(r)] for (m, n), (ts, r) in mon.cache.items()],
+        "restarts": mon.restarts,
     }
     tmp = path.with_suffix(f".{os.getpid()}")
     try:
