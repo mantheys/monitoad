@@ -286,6 +286,28 @@ class Backups(unittest.TestCase):
         self.assertEqual(self.status(service=never, timer="LastTriggerUSec=", uptime=60), "not run yet")
         self.assertEqual(self.status(service=never, timer="LastTriggerUSec="), "overdue")
 
+    def test_results_kept_across_a_restart(self):
+        never = "ExecMainStartTimestamp=\nExecMainExitTimestamp="
+        memory = backups.remember(backups.parse(unit()), {})
+        self.assertEqual(memory["nas-backup"]["result"], "success")
+        (b,) = backups.parse(unit(service=never))  # the server restarted after that run
+        memory = backups.remember([b], json.loads(json.dumps(memory)))
+        self.assertEqual((b.result, b.end - b.start, b.remembered), ("success", 600, True))
+        self.assertEqual(backups.status(b, T0 + 3600, 60)[0], "ok")
+        self.assertIn("nas-backup", memory)  # still kept for the next poll
+        later = unit(service=never, timer="LastTriggerUSec=Fri 2026-01-16 06:00:00 UTC")
+        (b,) = backups.parse(later)  # a newer run, cut short by a restart: its result is unknown
+        backups.remember([b], memory)
+        self.assertEqual((b.result, b.remembered), ("", False))
+        (b,) = backups.parse(unit(service=never))
+        backups.remember([b], {"nas-backup": {"start": "x"}})  # a damaged state file changes nothing
+        self.assertEqual(b.result, "")
+        host = probe.Host(backups=backups.parse(unit(service=never)))
+        backups.remember(host.backups, backups.remember(backups.parse(unit()), {}))
+        host, _ = collect.loads(collect.dumps(host, []))
+        self.assertTrue(host.backups[0].remembered)
+        pages.backups(1024, 768, Snapshot(T0, host, []), T0 + 3600)
+
     def test_overdue(self):
         self.assertEqual(self.status(now=T0 + DAY + 3600), "ok")
         self.assertEqual(self.status(now=T0 + DAY + 7 * 3600), "overdue")

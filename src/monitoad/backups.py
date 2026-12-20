@@ -56,6 +56,7 @@ class Backup:
     end: int | None = None
     next: int | None = None
     period: int | None = None  # longest normal time between two runs
+    remembered: bool = False  # result kept by the collector from before a server restart
 
 
 def script(timers: list[str]) -> str:
@@ -106,6 +107,33 @@ def parse(text: str) -> list[Backup]:
         b.period = min((p for spec in specs if (p := _period(spec))), default=None)
         out.append(b)
     return out
+
+
+def remember(jobs: list[Backup], memory: dict) -> dict:
+    """Put back results that systemd forgot at a restart, and return what to keep for next time.
+
+    After a restart systemd still knows when a timer last fired, but not how that run ended.
+    A result is kept only when systemd reported it, and put back only for the same run.
+    """
+    keep = {}
+    for b in jobs:
+        old = memory.get(b.name)
+        if b.start and b.result and not b.running:
+            keep[b.name] = {"start": b.start, "end": b.end, "result": b.result, "code": b.code}
+            continue
+        if isinstance(old, dict):
+            keep[b.name] = old
+            try:
+                start, end, result = int(old["start"]), old.get("end"), str(old["result"])
+                end = None if end is None else int(end)
+                same_run = b.start is not None and abs(start - b.start) <= 600
+                if same_run and result and not b.result and not b.running:
+                    b.start, b.end, b.result = start, end, result
+                    b.code = int(old.get("code") or 0)
+                    b.remembered = True
+            except (KeyError, TypeError, ValueError):
+                del keep[b.name]
+    return keep
 
 
 def status(b: Backup, now: float, uptime: float | None) -> tuple[str, str]:

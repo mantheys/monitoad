@@ -391,6 +391,8 @@ def backups(width: int, height: int, snap: Snapshot, now: float) -> Page:
         if b.start:
             took = f", took {duration(b.end - b.start)}" if b.end and b.end >= b.start else ""
             parts.append(f"last run {_when(b.start, now)}{took}")
+        if b.remembered:
+            parts.append("result from before a restart")
         if b.result not in ("", "success"):
             parts.append("a condition was not met" if b.result == "skipped" else f"{b.result} {b.code}")
         w = c.text(c.w - 62, y + 84, f"next {_when(b.next, now)}" if b.next else "", 18, MUTE, right=True)

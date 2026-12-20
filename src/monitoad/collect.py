@@ -111,6 +111,8 @@ def collect(config_path: str) -> str:
         mon.detect()
         scan_ts = time.time()
     host, services = mon.fetch()
+    memory = old.get("backups")
+    memory = backups.remember(host.backups or [], memory if isinstance(memory, dict) else {})
     out = dumps(host, services)
     bucket = old.get("bucket")
     mon.store.bucket = bucket if isinstance(bucket, dict) else None
@@ -121,6 +123,7 @@ def collect(config_path: str) -> str:
         "bucket": mon.store.bucket,
         "cache": [[m, n, ts, asdict(r)] for (m, n), (ts, r) in mon.cache.items()],
         "restarts": mon.restarts,
+        "backups": memory,
     }
     tmp = path.with_suffix(f".{os.getpid()}")
     try:
