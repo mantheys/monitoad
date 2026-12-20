@@ -38,6 +38,10 @@ ps -eo etimes=,cgroup:400=,comm:20=,args= 2>/dev/null | awk '$2 != "0::/"' | tr 
 """
 
 _SECTOR = 512
+# Apple's SMC chip (applesmc) reports a hundred or more sensors under short codes. Only these are kept,
+# found by name because the numbering changes between kernels, with the level that is too hot.
+# Te0T runs hot on a 2013 Mac Pro; TM1a is its memory.
+APPLE_SMC = {"Te0T": 95, "TM1a": None}
 # Starters that say nothing about what a container runs.
 _WRAPPERS = re.compile(r"^(tini|dumb-init|docker-init|s6-.*|sh|bash|init|start.*|.*entrypoint.*)$")
 
@@ -60,6 +64,7 @@ class Usage:
     mem: dict[str, int] = field(default_factory=dict)  # parts of /proc/meminfo in KB
     sensors: list[list] = field(default_factory=list)  # [name, degrees C, limit or None], CPU first
     fans: list[list] = field(default_factory=list)  # [name, turns per minute]
+    fan_max: dict[str, int] = field(default_factory=dict)  # name: highest turns per minute, when known
     disks: dict[str, list[int]] = field(default_factory=dict)  # device: [bytes read, bytes written]
     net: list[int] = field(default_factory=list)  # [bytes in, bytes out], real network cards only
     groups: list[Group] = field(default_factory=list)
@@ -112,6 +117,11 @@ def _parse_sensors(u: Usage, text: str) -> None:
             name = "NVMe drive" if label in ("", "Composite") else f"NVMe {label}"
         if kind.startswith("fan"):
             u.fans.append([name if label else f"Fan {len(u.fans) + 1}", int(value)])
+            if high.isdigit() and int(high) > 0:
+                u.fan_max[u.fans[-1][0]] = int(high)
+        elif chip == "applesmc":
+            if label in APPLE_SMC and 0 < int(value) < 150000:
+                u.sensors.append([label, round(int(value) / 1000), APPLE_SMC[label]])
         elif 0 < int(value) < 150000:
             limit = next((round(int(v) / 1000) for v in (high, crit) if v.isdigit() and 0 < int(v) < 150000), None)
             u.sensors.append([name.replace("Package id 0", "Processor"), round(int(value) / 1000), limit])

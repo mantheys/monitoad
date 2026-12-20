@@ -508,6 +508,24 @@ class Usage(unittest.TestCase):
         self.assertEqual([g.name for g in u.groups], ["Immich", "ssh", "java", "login sessions"])
         self.assertEqual((u.groups[0].mem_kb, u.groups[0].age_s), (3072, 90))
 
+    def test_apple_smc_keeps_only_chosen_sensors(self):
+        smc = ("temp1|applesmc|TA0P|31000||\ntemp98|applesmc|Te0T|96250||\ntemp99|applesmc|Te0t|96250||\n"
+               "temp74|applesmc|TM1a|62250||\nfan1|applesmc|Main |926|1900|\n")  # fmt: skip
+        u = usage.parse({"sensors": SECTIONS["sensors"] + smc}, [])
+        smc_rows = [x for x in u.sensors if x[0] in ("Te0T", "TM1a", "TA0P", "Te0t")]
+        self.assertEqual(smc_rows, [["Te0T", 96, 95], ["TM1a", 62, None]])
+        self.assertEqual((u.fans[-1], u.fan_max), (["Main", 926], {"Main": 1900}))
+        host = probe.Host(usage=u, temp_c=58)
+        host, _ = collect.loads(collect.dumps(host, []))
+        snap = Snapshot(T0, host, [])
+        self.assertEqual([w for w, _ in problems(snap, T0)], ["Te0T is 96 °C"])
+        for value, color in ((80, pages.MUTE), (85, pages.AMBER), (96, pages.RED)):
+            host.usage.sensors[-2][1] = value
+            page = pages.overview(1024, 768, snap, T0)
+            box = page.image.crop((785, 255, 960, 285))
+            self.assertIn(color, [c for _, c in box.getcolors(10000)], value)
+        metrics.temperature(1024, 768, snap, [], T0)
+
     def test_nothing_readable(self):
         self.assertEqual(usage.parse({}, self.known), usage.Usage())
         self.assertEqual(usage.rates(usage.Usage(), usage.Usage()), usage.Rates())
@@ -847,8 +865,9 @@ class Screen(unittest.TestCase):
         use = usage.parse(SECTIONS, [])
         use.model, use.mhz = long, 12345
         use.mem = {"Cached": 10**9, "SwapTotal": 10**9, "SwapFree": 10**8}
-        use.sensors = [[long, 120, 125]] + [[f"Core {i}", 101, 105] for i in range(64)]
+        use.sensors = [[long, 120, 125], ["Te0T", 101, 95]] + [[f"Core {i}", 101, 105] for i in range(64)]
         use.fans = [[long, 12345]]
+        use.fan_max = {long: 123456}
         use.groups = [usage.Group(long + str(i), 10**9, 1, 10**8) for i in range(9)]
         parts = [["sdz1", 10**15, "ext4", long, ""]]
         mounts = [probe.Disk(m, 2 * 10**12, 19 * 10**11, 100, 10**9, "/dev/mapper/" + long, "ext4") for m in ("/", "/mnt/" + long)]

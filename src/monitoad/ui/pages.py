@@ -20,6 +20,7 @@ from ..backups import status
 from ..core import DISK_FULL, Sample, Service, Snapshot, problems
 from ..fmt import duration, short, size
 from ..modules import DOWN, UP, WARN, Row
+from ..usage import APPLE_SMC
 
 BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
 TXT, MUTE = (233, 237, 243), (140, 150, 165)
@@ -157,7 +158,7 @@ def footer(c: Canvas, snap: Snapshot, hint: str = "") -> None:
     c.text(c.w - 40, c.h - 36, hint, 18, MUTE, right=True)
 
 
-def _metric(c: Canvas, x, w, label, value, unit, sub, frac, color) -> None:
+def _metric(c: Canvas, x, w, label, value, unit, sub, frac, color, sub_color=MUTE) -> None:
     y, h, pad = 146, 190, 22
     c.card(x, y, w, h)
     c.text(x + pad, y + pad, label, 20, MUTE, max_w=w - 2 * pad)
@@ -165,7 +166,7 @@ def _metric(c: Canvas, x, w, label, value, unit, sub, frac, color) -> None:
     big = c.fit(value, 54, room - (c.text_w(unit, 22) + 10 if unit else 0), True, least=30)
     vw = c.text(x + pad, y + 52 + (54 - big) * 0.93, value, big, bold=True, max_w=room)  # keeps the baseline
     c.text(x + pad + vw + 10, y + 80, unit, 22, MUTE, max_w=room - vw - 10)
-    c.text(x + pad, y + h - 72, sub, c.fit(sub, 18, room), MUTE, max_w=room)
+    c.text(x + pad, y + h - 72, sub, c.fit(sub, 18, room), sub_color, max_w=room)
     if frac is not None:
         c.bar(x + pad, y + h - 42, w - 2 * pad, frac, color)
 
@@ -198,10 +199,20 @@ def _metrics(c: Canvas, snap: Snapshot) -> None:
                 f"{size(root.used_kb * 1024)} / {size(root.size_kb * 1024)}", root.pct / 100, level(root.pct))  # fmt: skip
     else:
         _metric(c, x[2], w, "DISK  /", "--", "", "", None, MUTE)
+    # A sensor with a limit of its own that the CPU tile has room for, such as Te0T on a Mac Pro.
+    extra = next((s for s in (h.usage.sensors if h.usage else []) if s[2] and s[0] in APPLE_SMC), None)
+    sub, sub_color = "", MUTE
+    if extra:
+        name, value, limit = extra
+        sub, sub_color = f"{name} {value}°C", MUTE if value < limit - 10 else level(value, limit - 10, limit)
+        fans = h.usage.fans if h.usage else []
+        if fans:  # the Heat page has its highest speed too; the tile has no room
+            sub += f"  fan {fans[0][1]}"
     if h.temp_c is None:
-        _metric(c, x[3], w, "CPU TEMP", "--", "", "no sensor", None, MUTE)
+        _metric(c, x[3], w, "CPU TEMP", "--", "", sub or "no sensor", None, MUTE, sub_color)
     else:
-        _metric(c, x[3], w, "CPU TEMP", f"{h.temp_c}", "°C", "", h.temp_c / 90, level(h.temp_c, 65, 80))
+        temp = h.temp_c
+        _metric(c, x[3], w, "CPU TEMP", f"{temp}", "°C", sub, temp / 90, level(temp, 65, 80), sub_color)
 
 
 def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
