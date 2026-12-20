@@ -1016,6 +1016,28 @@ class Groups(unittest.TestCase):
         self.assertIn(Row("xvfb", "not installed", DOWN), g.reading(gone, None, {}).rows)
         self.assertEqual(g.reading(self.units(sunshine="activating", sub="auto-restart"), None, {}).summary, "sunshine restarting")
 
+    def test_optional_units(self):
+        text = '[groups.game]\nunits = ["xvfb", "sunshine"]\noptional = ["es-de", "esde-watchdog.service"]\n'
+        g = groups.Group("game", Config.load(self, text).groups["game"])
+        self.assertEqual(g.optional, ["es-de.service", "esde-watchdog.service"])
+        with self.assertRaises(config.ConfigError):
+            Config.load(self, '[groups.a]\nunits=["a"]\noptional="b"')
+        state = "Id=es-de.service\nLoadState=loaded\nActiveState={0}\nSubState={0}\nNRestarts=0\n"
+        failed = probe.parse_units(state.format("failed"))
+        both = {**self.units(), **failed}  # esde-watchdog is not installed at all
+        ok = g.reading(both, None, {})
+        self.assertEqual((ok.state, ok.summary), (UP, "running"))
+        self.assertIn(Row("es-de", "off"), ok.rows)
+        self.assertIn(Row("esde-watchdog", "off"), ok.rows)
+        on = probe.parse_units(state.format("active"))
+        self.assertIn(Row("es-de", "running", UP), g.reading({**self.units(), **on}, None, {}).rows)
+        seen = {}
+        for i, n in enumerate((1, 2, 3, 4)):
+            seen = groups.track_restarts(seen, {"es-de.service": {"NRestarts": str(n)}}, T0 + 60 * i)
+        loop = g.reading({**self.units(), **on}, None, seen)
+        self.assertEqual((loop.state, loop.summary), (WARN, "es-de restarting"))
+        self.assertEqual(g.reading(failed, None, {}).summary, "stopped")  # the required units decide that
+
     def test_web_port(self):
         g = self.group("https://127.0.0.1:47990/")
         self.assertTrue(g.signature.insecure)

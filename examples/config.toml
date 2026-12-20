@@ -34,5 +34,6 @@ touch_device = "auto"     # "auto", "none", or /dev/input/eventN
 # runs and, if url is set, that address answers (any answer, even an error page, counts).
 # [groups.game-server]
 # name = "Game server"
-# units = ["xvfb", "sunshine", "es-de"]   # ".service" may be left out
+# units = ["xvfb", "sunshine"]            # ".service" may be left out
+# optional = ["es-de"]                    # may be off; shown, but only a restart loop is a problem
 # url = "https://127.0.0.1:47990/"         # optional; self-signed certificates are fine on 127.0.0.1

@@ -5,7 +5,8 @@ runs and, if it has an address, that address answers. Configure it with a table 
 
     [groups.game-server]
     name = "Game server"
-    units = ["xvfb", "sunshine", "es-de"]
+    units = ["xvfb", "sunshine"]
+    optional = ["es-de"]               # optional; may be off or failed, only a restart loop counts
     url = "https://127.0.0.1:47990/"   # optional; any answer counts, even an error page
 """
 
@@ -26,6 +27,7 @@ class Group(Module):
     def __init__(self, key: str, cfg: GroupConfig) -> None:
         self.id, self.name = f"group-{key}", cfg.name or key
         self.units = [u if "." in u else f"{u}.service" for u in cfg.units]
+        self.optional = [u if "." in u else f"{u}.service" for u in cfg.optional if u not in cfg.units]
         self.url = cfg.url or None
         # A self-signed certificate is normal on the server's own loopback address.
         self.signature = Request("/", insecure=bool(self.url and _LOOPBACK.match(self.url)))
@@ -51,7 +53,17 @@ class Group(Module):
             rows.append(Row(name, text, state))
             if state != UP:
                 problems.append(f"{name} {text}")
-        n = sum(restarts[u][-1][1] for u in self.units if restarts.get(u))
+        for unit in self.optional:
+            u = units.get(unit, {})
+            name = unit.removesuffix(".service")
+            if _loop(restarts.get(unit, [])) or u.get("SubState") == "auto-restart":
+                rows.append(Row(name, "restarting", WARN))
+                problems.append(f"{name} restarting")
+            elif u.get("ActiveState") == "active":
+                rows.append(Row(name, "running", UP))
+            else:  # stopped, failed when it was stopped, or not installed: all normal here
+                rows.append(Row(name, "off"))
+        n = sum(restarts[u][-1][1] for u in self.units + self.optional if restarts.get(u))
         if n:
             rows.append(Row("Restarts since boot", str(n)))
         if web is not None:

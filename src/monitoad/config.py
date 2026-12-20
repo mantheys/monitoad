@@ -41,6 +41,7 @@ class GroupConfig:
     name: str = ""
     units: list[str] = field(default_factory=list)
     url: str = ""  # optional: an address on the server that must answer
+    optional: list[str] = field(default_factory=list)  # units that may be off; only a restart loop counts
 
 
 _GROUP = re.compile(r"[a-z0-9][a-z0-9-]{0,40}")
@@ -145,6 +146,8 @@ def load(path: str | None) -> Config:
             raise ConfigError(f"groups.{k}: use lowercase letters, digits and hyphens")
         if not g.units or not isinstance(g.units, list) or not all(isinstance(u, str) and _UNIT.fullmatch(u) for u in g.units):
             raise ConfigError(f'groups.{k}.units must be a list of unit names such as "nginx" or "nginx.service"')
+        if not isinstance(g.optional, list) or not all(isinstance(u, str) and _UNIT.fullmatch(u) for u in g.optional):
+            raise ConfigError(f"groups.{k}.optional must be a list of unit names, like units")
         if g.url and not g.url.startswith(("http://", "https://")):
             raise ConfigError(f"groups.{k}.url must start with http:// or https://")
     return cfg

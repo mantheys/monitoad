@@ -251,7 +251,7 @@ class Monitor:
                         script.http(f"{m.id} {name}", url, req)
                 active.append((m, url, reqs, kept, key is not None))
         if self.groups:
-            script.units([u for g in self.groups for u in g.units])
+            script.units([u for g in self.groups for u in g.units + g.optional])
         for g in self.groups:
             if g.url:
                 script.http(f"{g.id} web", g.url, g.signature)
