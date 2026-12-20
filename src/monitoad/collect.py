@@ -59,6 +59,8 @@ def loads(text: str) -> tuple[probe.Host, list[Service]]:
         raw["disks"] = [probe.Disk(**_known(probe.Disk, d)) for d in raw["disks"]]
         if raw.get("drives") is not None:
             raw["drives"] = [probe.Drive(**_known(probe.Drive, d)) for d in raw["drives"]]
+        if raw.get("gpus") is not None:
+            raw["gpus"] = [probe.Gpu(**_known(probe.Gpu, g)) for g in raw["gpus"]]
         if raw.get("backups") is not None:
             raw["backups"] = [backups.Backup(**_known(backups.Backup, b)) for b in raw["backups"]]
         if raw.get("usage") is not None:

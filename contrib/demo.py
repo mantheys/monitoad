@@ -68,6 +68,7 @@ RATES = usage.Rates(
 host = probe.Host(
     name="homeserver", uptime_s=1234567, load=(0.42, 0.38, 0.35), nproc=8, os="Debian GNU/Linux 13 (trixie)", kernel="6.12.0-amd64", failed=[], usage=USE,
     mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
+    gpus=[],  # most home servers have no graphics card that reports its heat; the overview then shows the system disk
     disks=[probe.Disk("/", 244140625, 92773437, 38, 138900000, "/dev/nvme0n1p2", "ext4"),
      probe.Disk("/srv/media", 1953125000, 1425781250, 73, 527300000, "/dev/sda1", "xfs")],
     drives=[probe.Drive("nvme0n1", 250059350016, "Example NVMe 250GB", "nvme", [["nvme0n1p2", 250000000000, "ext4", "", "/"]]),
@@ -85,7 +86,8 @@ answers = [(NOW - 20 * i, 0.022 + 0.008 * math.sin(i / 40) + (0.06 if i % 300 ==
 pages.detail(1024, 768, snap, snap.services[0], NOW, answers, [[today - 30, 18410]], 96.0).image.save(f"{out}/detail.png")
 
 samples = [
-    Sample(NOW - 60 * i, 12 + 9 * math.sin(i / 25) + (45 if 120 < i < 150 else 0), 31 + i / 60, 46 + 4 * math.sin(i / 25))
+    Sample(NOW - 60 * i, 12 + 9 * math.sin(i / 25) + (45 if 120 < i < 150 else 0), 31 + i / 60, 46 + 4 * math.sin(i / 25),
+           52 + 6 * math.sin(i / 25))
     for i in range(360, -1, -1)
 ]
 samples[200:212] = [Sample(s.ts) for s in samples[200:212]]
@@ -101,6 +103,10 @@ drives.drive(1024, 768, snap, "disk:/srv/media", {"time": NOW - 13 * H, "mounts"
 metrics.cpu(1024, 768, snap, samples, RATES, NOW).image.save(f"{out}/cpu.png")
 metrics.memory(1024, 768, snap, samples, NOW).image.save(f"{out}/memory.png")
 metrics.temperature(1024, 768, snap, samples, NOW).image.save(f"{out}/temperature.png")
+host.gpus = [probe.Gpu("GPU 1", "amdgpu", 52, 110, 1150, 31), probe.Gpu("GPU 2", "amdgpu", 47, 110, 800, 28)]
+metrics.gpu(1024, 768, snap, samples, NOW).image.save(f"{out}/gpu.png")
+pages.overview(1024, 768, snap, NOW).image.save(f"{out}/overview-gpu.png")
+host.gpus = []
 pages.system(1024, 768, snap, NOW, RATES.net).image.save(f"{out}/system.png")
 host.backups = [*JOBS, FAILED]
 pages.overview(1024, 768, snap, NOW).image.save(f"{out}/problem.png")

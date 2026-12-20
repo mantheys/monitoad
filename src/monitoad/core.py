@@ -55,6 +55,7 @@ class Sample:
     cpu: float | None = None  # load per core, percent
     mem: float | None = None  # percent
     temp: float | None = None  # degrees C
+    gpu: float | None = None  # degrees C, the hottest graphics card
 
 
 @dataclass
@@ -94,7 +95,7 @@ class Monitor:
         self.history: deque[Sample] = deque(maxlen=_HISTORY_S // cfg.interval)
         self.disk_start: dict[str, tuple[float, int]] = {}  # mount: first time and used KB seen
         self.store = history.History(Path(cfg.state_file).expanduser().with_suffix(".history"))
-        self.long: dict = {"points": [], "disks": {}, "counts": {}}
+        self.long: dict = {"points": [], "gpu": [], "disks": {}, "counts": {}}
         self.long_read = 0.0
         self.folders: dict | None = None
         self.rates = usage.Rates()
@@ -213,7 +214,8 @@ class Monitor:
         recent = list(self.history)
         first = recent[0].ts if recent else float("inf")
         since = self.now() - seconds
-        old = [Sample(*p) for p in self.long["points"] if p[0] < first]
+        gpu = dict(map(tuple, self.long.get("gpu", [])))
+        old = [Sample(*p, gpu.get(p[0])) for p in self.long["points"] if p[0] < first]
         out: list[Sample] = []
         for s in (s for s in old + recent if s.ts >= since):
             if out and s.ts - out[-1].ts > _GAP_S:
@@ -268,11 +270,13 @@ class Monitor:
 
 
 def _sample(ts: float, h: probe.Host) -> Sample:
+    temps = [g.temp_c for g in h.gpus or [] if g.temp_c is not None]
     return Sample(
         ts,
         100 * h.load[0] / h.nproc if h.load else None,
         100 * (1 - h.mem_available_kb / h.mem_total_kb) if h.mem_total_kb else None,
         h.temp_c,
+        max(temps) if temps else None,
     )
 
 
@@ -280,7 +284,7 @@ def record(store: history.History, now: float, h: probe.Host, services: list[Ser
     s = _sample(now, h)
     disks = {d.mount: [d.used_kb, d.size_kb] for d in h.disks}
     counts = {s.module.id: s.reading.total for s in services if s.reading.total is not None}
-    store.add(now, (s.cpu, s.mem, s.temp), disks, counts)
+    store.add(now, (s.cpu, s.mem, s.temp, s.gpu), disks, counts)
 
 
 def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:

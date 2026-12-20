@@ -71,6 +71,8 @@ class App:
             return metrics.memory(width, height, snap, self.mon.samples(seconds), now, self.page_id)
         if base == "temperature":
             return metrics.temperature(width, height, snap, self.mon.samples(seconds), now, self.page_id)
+        if base == "gpu":
+            return metrics.gpu(width, height, snap, self.mon.samples(seconds), now, self.page_id)
         if self.page_id == "system":
             return pages.system(width, height, snap, now, self.mon.rates.net)
         if self.page_id == "disks":
@@ -162,7 +164,7 @@ def main() -> int:
     sub.add_parser("detect", help="print the services found, then exit")
     png = sub.add_parser("png", help="draw one page to a PNG file")
     png.add_argument("file")
-    png.add_argument("--page", default="overview", help="overview, cpu, memory, disks, disk:/, temperature, history, backups, system or a module id; -24h or -7d for longer graphs")
+    png.add_argument("--page", default="overview", help="overview, cpu, memory, gpu, disks, disk:/, temperature, history, backups, system or a module id; -24h or -7d for longer graphs")
     png.add_argument("--size", type=_size, default=(1024, 768), metavar="WxH")
     args = ap.parse_args()
     try:

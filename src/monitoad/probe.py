@@ -33,6 +33,15 @@ for h in /sys/class/hwmon/hwmon*; do
   esac
 done
 cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null
+mark gpu
+for h in /sys/class/drm/card[0-9]*/device/hwmon/hwmon*; do
+  n=$(cat "$h/name" 2>/dev/null)
+  case "$n" in
+    radeon|amdgpu|nvidia|nouveau|i915|xe)
+      card=${h#/sys/class/drm/}; card=${card%%/*}
+      echo "$card|$n|$(cat "$h/temp1_input" 2>/dev/null)|$(cat "$h/temp1_crit" 2>/dev/null)|$(cat "$h/freq1_input" 2>/dev/null)|$(cat "$h/pwm1" 2>/dev/null)|$(cat "$h/pwm1_max" 2>/dev/null)";;
+  esac
+done
 """
 
 _SYSTEM_SCRIPT = r"""
@@ -126,6 +135,18 @@ class Drive:
 
 
 @dataclass
+class Gpu:
+    """One graphics card, as its hwmon chip reports it. All but the name can be missing."""
+
+    name: str  # GPU 1, GPU 2, ... in card order
+    chip: str = ""  # the driver that reports it: radeon, amdgpu, nvidia, ...
+    temp_c: int | None = None
+    crit_c: int | None = None  # the temperature it shuts down at
+    mhz: int | None = None  # clock now
+    fan_pct: int | None = None  # fan duty cycle
+
+
+@dataclass
 class Host:
     name: str = "server"
     time: int | None = None  # server clock, in seconds since 1970
@@ -135,6 +156,7 @@ class Host:
     mem_total_kb: int = 0
     mem_available_kb: int = 0
     temp_c: int | None = None
+    gpus: list[Gpu] | None = None  # None: an older collector that does not read them
     disks: list[Disk] = field(default_factory=list)
     drives: list[Drive] | None = None  # None: an older collector, or no lsblk
     os: str = ""
@@ -233,6 +255,7 @@ def parse_host(sections: dict[str, str], known: list[tuple[str, str]]) -> Host:
     temps = [int(t) for t in sections.get("temp", "").split() if t.isdigit()]
     if temps:
         h.temp_c = round(max(temps) / 1000)
+    h.gpus = parse_gpu(sections.get("gpu", ""))
     h.disks = parse_df(sections.get("disks", ""))
     h.drives = _parse_lsblk(sections.get("drives", ""))
     h.backups = backups.parse(sections.get("backups", ""))
@@ -257,6 +280,27 @@ def _parse_system(h: Host, text: str) -> None:
         # 143 is SIGTERM: somebody stopped it, and the program did not answer with success.
         if about.get("ExecMainStatus") != "143" and name.removesuffix(".service") not in known:
             h.failed.append([name.removesuffix(".service"), about.get("Description", "")])
+
+
+def parse_gpu(text: str) -> list[Gpu]:
+    """One entry per graphics card, in card order; empty when the server has none."""
+    out: dict[str, Gpu] = {}
+    for line in text.splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) != 7 or parts[0] in out:
+            continue
+        card, chip, temp, crit, freq, pwm, pwm_max = parts
+        g = Gpu(f"GPU {len(out) + 1}", chip)
+        if re.fullmatch(r"-?\d+", temp):
+            g.temp_c = round(int(temp) / 1000)
+        if re.fullmatch(r"-?\d+", crit):
+            g.crit_c = round(int(crit) / 1000)
+        if freq.isdigit():
+            g.mhz = round(int(freq) / 1_000_000)
+        if pwm.isdigit() and pwm_max.isdigit() and int(pwm_max) > 0:
+            g.fan_pct = round(100 * int(pwm) / int(pwm_max))
+        out[card] = g
+    return list(out.values())
 
 
 def parse_df(text: str) -> list[Disk]:

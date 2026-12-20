@@ -6,7 +6,7 @@ Point it at a server over SSH. It finds the services running there and shows the
 ![Overview page with sample data](docs/overview.png)
 
 *Sample data. Tap a service for its [detail page](docs/detail.png), a number for its own page
-([CPU](docs/cpu.png), [memory](docs/memory.png), [disks](docs/disks.png) and [each drive](docs/drive.png),
+([CPU](docs/cpu.png), [memory](docs/memory.png), [GPU](docs/gpu.png) when the server has [a graphics card](docs/overview-gpu.png), [disks](docs/disks.png) and [each drive](docs/drive.png),
 [temperature](docs/temperature.png)), the backup line for [backups](docs/backups.png), or the top
 for the [system](docs/system.png) and [history](docs/history.png) pages.
 The top turns [red](docs/problem.png) when something is wrong.*
@@ -28,6 +28,9 @@ a page takes about 0.1 seconds there. Reports from other hardware are very welco
   [collector](docs/COLLECTOR.md) keeps the API keys off the display.
 - **Watches your backups.** It finds systemd timers named like a backup and shows when each last
   ran. One that failed, was skipped or is overdue turns the top of the screen red.
+- **Watches graphics cards**, if the server has one: temperature, clock and fan, with 7 days of history.
+  This works with the drivers that report through hwmon: amdgpu, radeon, i915, xe and nouveau. NVIDIA's own
+  driver does not, so those cards are not shown.
 - **Shows what uses the machine.** Memory and processor time for each service or container, every
   sensor, disk speeds, and failed system services. No root or Docker access is needed.
 - **Shows what fills a drive.** Three levels of folders with their sizes, if you allow the collector's

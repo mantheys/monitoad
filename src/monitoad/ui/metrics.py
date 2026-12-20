@@ -8,7 +8,7 @@ from ..core import Sample, Snapshot
 from ..fmt import short, size
 from ..modules import UP, WARN, Row
 from ..usage import Rates
-from .pages import AMBER, BLUE, GREEN, LINE, MUTE, STATE_COLOR, TXT, Canvas, Page, chart_span, draw_chart, footer, header, level, range_tabs
+from .pages import AMBER, BLUE, GREEN, gpu_level, LINE, MUTE, STATE_COLOR, TXT, Canvas, Page, chart_span, draw_chart, footer, header, level, range_tabs
 
 Item = tuple[str, str, float, tuple]  # name, value, share of the bar, colour
 
@@ -115,6 +115,32 @@ def memory(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], n
     groups = u.groups if u else []
     items = [(g.name, size(g.mem_kb * 1024), g.mem_kb / max(1, groups[0].mem_kb), BLUE) for g in groups]
     _bars(c, "USING THE MOST", items, right, y, w, ch, "needs control groups v2 on the server")
+    return page
+
+
+def gpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float, page_id: str = "gpu") -> Page:
+    c, page, samples, t0, t1 = _frame(width, height, snap, "GPU", samples, now, page_id)
+    draw_chart(c, 146, 170, "GPU TEMP", "°C", [(s.ts, s.gpu) for s in samples], 100, 75, 90, t0, t1)
+    h = snap.host
+    left, right, y, w, ch = _columns(c)
+    gpus = h.gpus or []
+    rows = []
+    for g in gpus:
+        temp = "--" if g.temp_c is None else f"{g.temp_c} °C"
+        if g.crit_c:
+            temp += f", limit {g.crit_c}"
+        hot = g.temp_c is not None and gpu_level(g.temp_c, g.crit_c) != GREEN
+        rows.append(Row(f"{g.name} temperature", temp, WARN if hot else UP))
+        if g.mhz is not None:
+            rows.append(Row(f"{g.name} clock now", f"{g.mhz} MHz"))
+        if g.fan_pct is not None:
+            rows.append(Row(f"{g.name} fan", f"{g.fan_pct}%"))
+    if not rows:
+        rows = [Row("No GPU found", "" if h.gpus is not None else "update monitoad-collect on the server")]
+    _rows(c, "GRAPHICS CARDS", rows, left, y, w, ch)
+    items = [(g.name, f"{g.temp_c} °C", g.temp_c / (g.crit_c or 100), gpu_level(g.temp_c, g.crit_c))
+             for g in gpus if g.temp_c is not None]  # fmt: skip
+    _bars(c, "TEMPERATURE BY CARD", items, right, y, w, ch, "no GPU found")
     return page
 
 

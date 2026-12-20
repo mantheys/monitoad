@@ -112,6 +112,17 @@ def level(pct: float, warn: float = 70, bad: float = DISK_FULL):
     return GREEN if pct < warn else AMBER if pct < bad else RED
 
 
+def gpu_level(temp: float, limit: int | None):
+    """One rule for a graphics card: amber from 20 °C below its limit, red from 10 below."""
+    limit = limit or 100
+    return level(temp, limit - 20, limit - 10)
+
+
+def gpu_shown(snap: Snapshot) -> bool:
+    """The overview shows a GPU tile in place of the system disk only when a card reports its heat."""
+    return any(g.temp_c is not None for g in snap.host.gpus or [])
+
+
 def header(c: Canvas, snap: Snapshot, title: str, sub: str, now: float, back: str | None = "overview") -> str | None:
     """Title, clock and, when something is wrong, a red banner. Returns the page about it.
 
@@ -173,8 +184,16 @@ def _metrics(c: Canvas, snap: Snapshot) -> None:
     f = (total - free) / total if total else 0
     _metric(c, x[1], w, "MEMORY", short(total - free, 1), f"/ {total:.0f} GB",
             f"{free:.1f} GB free", f, level(f * 100))  # fmt: skip
-    root = next((d for d in h.disks if d.mount == "/"), None)
-    if root:
+    if gpu_shown(snap):
+        gpus = [g for g in h.gpus or [] if g.temp_c is not None]
+        g = max(gpus, key=lambda g: g.temp_c - (g.crit_c or 100))  # the one closest to its limit
+        if len(gpus) > 1:
+            sub = "  ".join(f"{x.name} {x.temp_c}°C" for x in gpus)
+        else:
+            sub = "  ".join(p for p in (f"fan {g.fan_pct}%" if g.fan_pct is not None else "",
+                                        f"{g.mhz} MHz" if g.mhz is not None else "") if p)  # fmt: skip
+        _metric(c, x[2], w, "GPU TEMP", f"{g.temp_c}", "°C", sub, g.temp_c / (g.crit_c or 100), gpu_level(g.temp_c, g.crit_c))
+    elif root := next((d for d in h.disks if d.mount == "/"), None):
         _metric(c, x[2], w, "DISK  /", f"{root.pct}", "%",
                 f"{size(root.used_kb * 1024)} / {size(root.size_kb * 1024)}", root.pct / 100, level(root.pct))  # fmt: skip
     else:
@@ -194,7 +213,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
         page.targets.append((c.px((0, 0, c.w - 260, 136)), alarm))
     page.targets.append((c.px((0, 0, c.w, 136)), "system"))
     _metrics(c, snap)
-    for i, target in enumerate(("cpu", "memory", "disks", "temperature")):
+    for i, target in enumerate(("cpu", "memory", "gpu" if gpu_shown(snap) else "disks", "temperature")):
         x = 40 + i * (c.w - 60) / 4
         page.targets.append((c.px((x, 146, x + (c.w - 140) / 4, 336)), target))
 
@@ -232,16 +251,19 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
         c.text(x + cw - 24, by + 16, f"{good} of {len(jobs)} OK", 22, col, bold=True, right=True)
         page.targets.append((c.px((x, by - 6, x + cw, top + ch)), "backups"))
     page.targets.append((c.px((x, top, x + cw, top + ch)), "disks"))
-    others = [d for d in snap.host.disks if d.mount != "/"]
+    others = [d for d in snap.host.disks if gpu_shown(snap) or d.mount != "/"]  # else the tile above shows /
     y = top + 62
-    for d in others[: max(1, int((ch - 62 - (70 if jobs else 0)) // 92))]:
+    room = max(1, int((ch - 62 - (70 if jobs else 0)) // 92))
+    for d in others[:room]:
         pw = c.text(x + cw - 24, y + 4, f"{d.pct}%", 18, level(d.pct), right=True)
         c.text(x + 24, y, d.mount, 22, bold=True, max_w=cw - 64 - pw)
         c.text(x + 24, y + 31, f"{size(d.used_kb * 1024)} / {size(d.size_kb * 1024)}", 18, MUTE)
         c.bar(x + 24, y + 60, cw - 48, d.pct / 100, level(d.pct))
         y += 92
+    if len(others) > room:
+        c.text(x + 24, y - 12, f"and {len(others) - room} more", 18, MUTE)
     if not others:
-        c.text(x + 24, y, "only the system disk", 20, MUTE)
+        c.text(x + 24, y, "no disks found" if gpu_shown(snap) else "only the system disk", 20, MUTE)
     footer(c, snap, "tap a box for details")
     return page
 

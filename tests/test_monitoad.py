@@ -227,6 +227,19 @@ class Parsing(unittest.TestCase):
         text = "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 100 50 50 50% /mnt/my disk\n"
         self.assertEqual(probe.parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50, 50, "/dev/sda1")])
 
+    def test_gpu(self):
+        text = "card0|radeon|67000|95000|300000000|81|255\ncard1|amdgpu|66000||1200000000||\ncard0|radeon|1|2|3|4|5\njunk\n"
+        gpus = probe.parse_gpu(text)
+        self.assertEqual([(g.name, g.chip, g.temp_c, g.crit_c, g.mhz, g.fan_pct) for g in gpus],
+                         [("GPU 1", "radeon", 67, 95, 300, 32), ("GPU 2", "amdgpu", 66, None, 1200, None)])
+        self.assertEqual(probe.parse_gpu(""), [])
+        host, _ = collect.loads(collect.dumps(probe.Host(gpus=gpus), []))
+        self.assertEqual(host.gpus, gpus)
+        old = json.loads(collect.dumps(probe.Host(), []))
+        del old["host"]["gpus"]
+        host, _ = collect.loads(json.dumps(old))
+        self.assertIsNone(host.gpus)
+
 
 DAY = 86400
 T0 = 1768456800  # 2026-01-15 06:00 UTC
@@ -374,6 +387,32 @@ class History(unittest.TestCase):
         self.assertEqual(self.store.read()["points"], [])
         self.assertTrue(self.path.with_suffix(".damaged").exists())
 
+    def test_gpu_temperature_is_kept_beside_the_points(self):
+        day = 20000 * 86400
+        self.store.add(day, (10.0, 50.0, None), {}, {})  # a server without a graphics card
+        self.store.add(day + 300, (10.0, 50.0, None, 60.0), {}, {})
+        self.store.add(day + 600, (10.0, 50.0, None, None), {}, {})
+        self.store.add(day + 900, (1.0, 1.0, 1.0, 1.0), {}, {})
+        data = json.loads(self.path.read_text())
+        self.assertEqual([len(p) for p in data["points"]], [4, 4, 4])  # what older displays accept
+        self.assertEqual(data["gpu"], [[day + 300, 60.0]])
+        self.assertEqual(self.store.read()["gpu"], [[day + 300, 60.0]])
+
+    def test_points_with_a_fifth_value_are_read(self):
+        day = 20000 * 86400
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps({"points": [[day, 1, 2, 3, 61.5], [day + 300, 1, 2, 3, None], [day + 600, 1, 2, 3]],
+                                         "disks": {}, "counts": {}}))  # fmt: skip
+        data = self.store.read()
+        self.assertEqual(data["points"], [[day, 1, 2, 3], [day + 300, 1, 2, 3], [day + 600, 1, 2, 3]])
+        self.assertEqual(data["gpu"], [[day, 61.5]])
+        self.store.add(day + 900, (1.0, 1.0, 1.0, 62.0), {}, {})
+        self.store.add(day + 1200, (1.0, 1.0, 1.0, 62.0), {}, {})
+        self.assertEqual(self.store.read()["gpu"], [[day, 61.5], [day + 900, 62.0]])
+        for bad in ([[day]], [[day, "hot"]], [[day, 1, 2]]):
+            with self.assertRaises(ValueError):
+                history.check({"points": [], "gpu": bad, "disks": {}, "counts": {}})
+
     def test_when_a_disk_is_full(self):
         now = 20010 * 86400 + 50
         days = [[20000 + i, 100 + 10 * i, 1000] for i in range(10)]
@@ -474,21 +513,25 @@ class Usage(unittest.TestCase):
         self.assertIsNone(probe.parse_host({}, []).failed)
 
     def test_pages(self):
-        host = probe.Host(name="x", nproc=2, load=(1, 1, 1), mem_total_kb=1000, mem_available_kb=600, failed=[["a", "b"]] * 30)
+        host = probe.Host(name="x", nproc=2, load=(1, 1, 1), mem_total_kb=1000, mem_available_kb=600, failed=[["a", "b"]] * 30,
+                          gpus=probe.parse_gpu("card0|radeon|67000|95000|300000000|81|255\ncard1|radeon|66000|||86|255\n"))  # fmt: skip
         host.usage = usage.parse(SECTIONS, self.known)
         services = [Service(m, None, Reading(UP, total=9)) for m in ALL]
         host, services = collect.loads(collect.dumps(host, services))
         self.assertEqual(host.usage.groups[0].name, "Immich")
         self.assertEqual(services[0].reading.total, 9)
+        self.assertEqual([g.name for g in host.gpus], ["GPU 1", "GPU 2"])
         for h in (host, probe.Host()):
             snap, rates = Snapshot(T0, h, services), usage.Rates(5.0, [1.0, 99.0], {"Immich": 130.0})
-            samples = [Sample(T0 - 60, 5, 6, 7), Sample(T0)]
+            samples = [Sample(T0 - 60, 5, 6, 7, 55), Sample(T0, 5, 6, 7, 65)]
             for size in ((1024, 768), (800, 480)):
                 drawn = [
                     metrics.cpu(*size, snap, samples, rates, T0, "cpu-24h"),
                     metrics.cpu(*size, snap, [], usage.Rates(), T0),
                     metrics.memory(*size, snap, samples, T0),
                     metrics.temperature(*size, snap, samples, T0),
+                    metrics.gpu(*size, snap, samples, T0),
+                    metrics.gpu(*size, snap, [], T0, "gpu-7d"),
                     pages.system(*size, snap, T0, (1.0, 2.0)),
                     pages.detail(*size, snap, services[0], T0, [(T0 - 20, 0.1), (T0, None)], [[1, 2]], 3.0),
                 ]
@@ -496,7 +539,7 @@ class Usage(unittest.TestCase):
         self.assertEqual(drawn[0].hit(230, 40), "cpu")
         self.assertEqual(drawn[0].hit(370, 40), "cpu-7d")
         self.assertEqual(drawn[0].hit(420, 400), None)
-        self.assertEqual([p.hit(30, 40) for p in drawn], ["overview"] * 6)
+        self.assertEqual([p.hit(30, 40) for p in drawn], ["overview"] * 8)
         self.assertEqual(pages.split_range("cpu-7d"), ("cpu", 7 * 86400))
 
 
@@ -769,7 +812,10 @@ class Screen(unittest.TestCase):
         self.assertEqual(page.hit((x0 + x1) / 2, (y0 + y1) / 2), "paperless")
         self.assertEqual(target, "paperless")
         self.assertEqual(page.hit(100, 120), "cpu")
-        self.assertEqual(page.hit(450, 120), "disks")
+        self.assertEqual(page.hit(450, 120), "disks")  # no graphics card: the system disk
+        snap.host.gpus = [probe.Gpu("GPU 1", "radeon", 60, 100)]
+        page = pages.overview(800, 480, snap, 1)
+        self.assertEqual(page.hit(450, 120), "gpu")
         self.assertEqual(page.hit(700, 120), "temperature")
         self.assertEqual(page.hit(600, 350), "disks")
 
@@ -791,10 +837,11 @@ class Screen(unittest.TestCase):
         for load, total in ((25.05, 64), (251.37, 2048)):
             host = probe.Host(name=long, uptime_s=10**8, load=(load,) * 3, nproc=256, mem_total_kb=total * 2**20, temp_c=101,
                               disks=mounts, drives=[probe.Drive("sdz", 10**15, long, "usb", parts)], os=long, kernel=long,
-                              failed=[[long, long]], usage=use, backups=[job])  # fmt: skip
+                              failed=[[long, long]], usage=use, backups=[job],
+                              gpus=[probe.Gpu(long, "radeon", 101, 120, 12345, 100), probe.Gpu("GPU 2", "amdgpu", 99)])  # fmt: skip
             services = [Service(m, "http://" + long, Reading(WARN, long, rows, 10**9), 12.345, True) for m in ALL]
             snap = Snapshot(T0, host, services)
-            samples = [Sample(T0 - 60, 100, 100, 101), Sample(T0, 100, 100, 101)]
+            samples = [Sample(T0 - 60, 100, 100, 101, 101), Sample(T0, 100, 100, 101, 105)]
             rates = usage.Rates(100.0, [100.0] * 256, {g.name: 25600.0 for g in use.groups}, {}, (10**10, 10**10))
             tree = {"time": T0, "mounts": {m.mount: [[long, 10**12, [[long, 10**12, [[long, 10**12, []]] * 12]] * 12]] * 12 for m in mounts}}
             for size in ((1024, 768), (800, 480)):
@@ -807,6 +854,7 @@ class Screen(unittest.TestCase):
                     lambda: metrics.cpu(*size, snap, samples, rates, T0),
                     lambda: metrics.memory(*size, snap, samples, T0),
                     lambda: metrics.temperature(*size, snap, samples, T0),
+                    lambda: metrics.gpu(*size, snap, samples, T0),
                     lambda: drives.disks(*size, snap, {}, T0),
                     lambda: drives.drive(*size, snap, "disk:" + mounts[1].mount, tree, {}, T0),
                     lambda: drives.drive(*size, snap, "drive:sdz", tree, {}, T0),
@@ -817,7 +865,8 @@ class Screen(unittest.TestCase):
                     lambda: pages.overview(1024, 768, s, T0 + 500), lambda: pages.history(1024, 768, s, [], T0),
                     lambda: pages.backups(1024, 768, s, T0), lambda: pages.system(1024, 768, s, T0),
                     lambda: metrics.cpu(1024, 768, s, [], usage.Rates(), T0), lambda: metrics.memory(1024, 768, s, [], T0),
-                    lambda: metrics.temperature(1024, 768, s, [], T0), lambda: drives.disks(1024, 768, s, {}, T0),
+                    lambda: metrics.temperature(1024, 768, s, [], T0), lambda: metrics.gpu(1024, 768, s, [], T0),
+                    lambda: drives.disks(1024, 768, s, {}, T0),
                     lambda: drives.drive(1024, 768, s, "disk:/", None, {}, T0), lambda: pages.message(1024, 768, long, long),
                 )):  # fmt: skip
                     found |= {f"empty page {n}: {b}" for b in self.measure(draw)}

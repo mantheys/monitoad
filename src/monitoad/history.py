@@ -22,6 +22,8 @@ _TREND_DAYS = 30
 _MIN_TREND_DAYS = 7
 
 Point = list  # [time, cpu percent, memory percent, temperature], None where unknown
+GpuPoint = list  # [time, temperature of the hottest graphics card]; kept apart so that older displays,
+# which accept points of exactly four values, can still read the rest
 DiskDay = list  # [days since 1970, used KB, size KB]
 CountDay = list  # [days since 1970, total]
 
@@ -34,11 +36,14 @@ class History:
 
     def add(self, ts: float, values: Iterable[float | None], disks: dict[str, list[int]], counts: dict[str, int]) -> None:
         start = int(ts // BUCKET_S * BUCKET_S)
+        values = list(values)
         if self.bucket and self.bucket["start"] != start:
             self._store(self.bucket)
             self.bucket = None
-        values = list(values)
-        b = self.bucket = self.bucket or {"start": start, "sum": [0.0] * len(values), "n": [0] * len(values), "disks": {}, "counts": {}}
+        b = self.bucket = self.bucket or {"start": start, "sum": [], "n": [], "disks": {}, "counts": {}}
+        for more in range(len(values) - len(b["sum"])):
+            b["sum"].append(0.0)
+            b["n"].append(0)
         for i, v in enumerate(values):
             if v is not None:
                 b["sum"][i] += v
@@ -47,7 +52,7 @@ class History:
         b["counts"] = {**b["counts"], **counts}  # a service that is down now still has today's number
 
     def read(self) -> dict:
-        """{"points": [Point], "disks": {mount: [DiskDay]}, "counts": {service: [CountDay]}}"""
+        """{"points": [Point], "gpu": [GpuPoint], "disks": {mount: [DiskDay]}, "counts": {service: [CountDay]}}"""
         try:
             return check(json.loads(self.path.read_text()))
         except FileNotFoundError:
@@ -55,7 +60,7 @@ class History:
         except ValueError:
             # Keep the damaged file for a look, and start again.
             os.replace(self.path, self.path.with_suffix(".damaged"))
-        return {"points": [], "disks": {}, "counts": {}}
+        return {"points": [], "gpu": [], "disks": {}, "counts": {}}
 
     def _store(self, b: dict) -> None:
         try:
@@ -63,7 +68,12 @@ class History:
             if data["points"] and data["points"][-1][0] >= b["start"]:
                 return  # the clock went back, as it does at boot on machines without a battery
             points = [p for p in data["points"] if p[0] > b["start"] - _KEEP_POINTS_S]
-            points.append([b["start"], *(round(s / n, 1) if n else None for s, n in zip(b["sum"], b["n"]))])
+            gpu = [p for p in data["gpu"] if p[0] > b["start"] - _KEEP_POINTS_S]
+            means = [round(s / n, 1) if n else None for s, n in zip(b["sum"], b["n"])]
+            means += [None] * (4 - len(means))
+            points.append([b["start"], *means[:3]])
+            if means[3] is not None:
+                gpu.append([b["start"], means[3]])
             today, disks = b["start"] // DAY_S, data["disks"]
             for mount, (used, size) in b["disks"].items():
                 disks[mount] = [d for d in disks.get(mount, []) if d[0] != today] + [[today, used, size]]
@@ -73,7 +83,7 @@ class History:
             disks, counts = _recent_only(disks, today), _recent_only(counts, today)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.path.with_suffix(f".{os.getpid()}")
-            tmp.write_text(json.dumps({"points": points, "disks": disks, "counts": counts}, separators=(",", ":")))
+            tmp.write_text(json.dumps({"points": points, "gpu": gpu, "disks": disks, "counts": counts}, separators=(",", ":")))
             tmp.replace(self.path)
         except OSError as e:
             print(f"monitoad: cannot save history: {e}", file=sys.stderr)
@@ -88,14 +98,18 @@ def check(data: object) -> dict:
     number = (int, float)
     try:
         points, disks, counts = data["points"], data["disks"], data["counts"]  # type: ignore[index]
-        ok = all(len(p) == 4 and isinstance(p[0], number) and all(v is None or isinstance(v, number) for v in p) for p in points)
+        gpu = data.get("gpu", [])  # type: ignore[union-attr]
+        ok = all(len(p) in (4, 5) and isinstance(p[0], number) and all(v is None or isinstance(v, number) for v in p) for p in points)
+        ok = ok and all(len(p) == 2 and all(isinstance(v, number) for v in p) for p in gpu)
         ok = ok and all(len(d) == 3 and all(isinstance(v, int) for v in d) for days in disks.values() for d in days)
         ok = ok and all(len(d) == 2 and all(isinstance(v, int) for v in d) for days in counts.values() for d in days)
     except (TypeError, KeyError, AttributeError) as e:
         raise ValueError("not a history") from e
     if not ok:
         raise ValueError("not a history")
-    return {"points": points, "disks": disks, "counts": counts}
+    # A test version of 2026-12-20 kept the GPU temperature as a fifth value in each point.
+    gpu = sorted(gpu + [[p[0], p[4]] for p in points if len(p) == 5 and p[4] is not None])
+    return {"points": [p[:4] for p in points], "gpu": gpu, "disks": disks, "counts": counts}
 
 
 def change(days: list[DiskDay], used: int, size: int, now: float) -> tuple[int, int] | None:
