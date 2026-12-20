@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from ..core import Sample, Snapshot
 from ..fmt import short, size
 from ..modules import DOWN, UP, WARN, Row
-from ..usage import Rates
+from ..usage import SMC_WARN, Rates, warn_at
 from .pages import AMBER, BLUE, GREEN, RED, gpu_level, LINE, MUTE, STATE_COLOR, TXT, Canvas, Page, chart_span, draw_chart, footer, header, level, range_tabs
 
 Item = tuple[str, str, float, tuple]  # name, value, share of the bar, colour
@@ -155,7 +155,7 @@ def temperature(width: int, height: int, snap: Snapshot, samples: Iterable[Sampl
     rows = []
     for name, value, limit in others[:6]:
         text = f"{value} °C" + (f", limit {limit}" if limit else "")
-        state = UP if not limit or value < limit - 10 else WARN if value < limit else DOWN
+        state = UP if not limit or value < warn_at(name, limit) else WARN if value < limit else DOWN
         rows.append(Row(name, text, state))
     if cores:
         rows.append(Row("Cores", f"{min(s[1] for s in cores)} to {max(s[1] for s in cores)} °C"))
@@ -168,10 +168,11 @@ def temperature(width: int, height: int, snap: Snapshot, samples: Iterable[Sampl
         rows.append(Row(f"Fan {name}" if not name.startswith("Fan") else name, speed))
     _rows(c, "SENSORS", rows or [Row("No sensors", "")], left, y, w, ch)
     hottest = sorted(cores or others, key=lambda s: -s[1])
-    def heat(v, lim):
-        return GREEN if v < (lim or 100) - 20 else AMBER if not lim or v < lim else RED
+    def heat(n, v, lim):
+        cool = (lim or 100) - 20 if n not in SMC_WARN else SMC_WARN[n]
+        return GREEN if v < cool else AMBER if not lim or v < lim else RED
 
-    items = [(n, f"{v} °C", v / (lim or 100), heat(v, lim)) for n, v, lim in hottest]
+    items = [(n, f"{v} °C", v / (lim or 100), heat(n, v, lim)) for n, v, lim in hottest]
     _bars(c, "HOTTEST CORES" if cores else "HOTTEST", items, right, y, w, ch, "no sensors found")
     return page
 

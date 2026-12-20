@@ -20,7 +20,7 @@ from ..backups import status
 from ..core import DISK_FULL, Sample, Service, Snapshot, problems
 from ..fmt import duration, short, size
 from ..modules import DOWN, UP, WARN, Row
-from ..usage import APPLE_SMC
+from ..usage import APPLE_SMC, warn_at
 
 BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
 TXT, MUTE = (233, 237, 243), (140, 150, 165)
@@ -204,7 +204,8 @@ def _metrics(c: Canvas, snap: Snapshot) -> None:
     sub, sub_color = "", MUTE
     if extra:
         name, value, limit = extra
-        sub, sub_color = f"{name} {value}°C", MUTE if value < limit - 10 else level(value, limit - 10, limit)
+        warn = warn_at(name, limit)
+        sub, sub_color = f"{name} {value}°C", MUTE if value < warn else level(value, warn, limit)
         fans = h.usage.fans if h.usage else []
         if fans:  # the Heat page has its highest speed too; the tile has no room
             sub += f"  fan {fans[0][1]}"

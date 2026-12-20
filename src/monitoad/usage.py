@@ -40,8 +40,13 @@ ps -eo etimes=,cgroup:400=,comm:20=,args= 2>/dev/null | awk '$2 != "0::/"' | tr 
 _SECTOR = 512
 # Apple's SMC chip (applesmc) reports a hundred or more sensors under short codes. Only these are kept,
 # found by name because the numbering changes between kernels, with the level that is too hot.
-# Te0T runs hot on a 2013 Mac Pro; TM1a is its memory.
-APPLE_SMC = {"Te0T": 95, "TM1a": None}
+# Te0T runs hot on a 2013 Mac Pro (94-95 °C when idle); TM1a is its memory.
+APPLE_SMC = {"Te0T": 105, "TM1a": None}
+SMC_WARN = {"Te0T": 100}  # where amber starts, when not 10 degrees below the limit
+
+
+def warn_at(name: str, limit: int) -> int:
+    return SMC_WARN.get(name, limit - 10)
 # Starters that say nothing about what a container runs.
 _WRAPPERS = re.compile(r"^(tini|dumb-init|docker-init|s6-.*|sh|bash|init|start.*|.*entrypoint.*)$")
 

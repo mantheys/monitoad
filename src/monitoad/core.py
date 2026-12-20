@@ -81,10 +81,6 @@ def problems(snap: Snapshot, now: float) -> list[tuple[str, str]]:
         if text := backups.problem(b, now, snap.host.uptime_s):
             out.append((text, "backups"))
     out += [(f"{name} failed", "system") for name, _ in snap.host.failed or []]
-    # Only the Apple SMC sensors, whose limits monitoad sets; a chip's own "high" level comes too early.
-    sensors = snap.host.usage.sensors if snap.host.usage else []
-    hot = [(n, v) for n, v, limit in sensors if n in usage.APPLE_SMC and limit and v >= limit]
-    out += [(f"{n} is {v} °C", "temperature") for n, v in hot]
     return out
 
 
