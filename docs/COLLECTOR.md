@@ -18,8 +18,9 @@ You need Python 3.11+ and curl on the server.
 
 1. On your computer, run `contrib/build-collector.sh`. It makes `dist/monitoad-collect`.
 2. Make a new SSH key for the display: `ssh-keygen -t ed25519 -N '' -f display`
-3. Put `monitoad-collect`, `contrib/install-collector.sh`, `display.pub` and one file per API
-   key (`immich.key`, `paperless.key`, `syncthing.key`) in one folder and copy it to the server.
+3. Put `monitoad-collect`, `contrib/install-collector.sh`, `display.pub`, one file per API
+   key (`immich.key`, `paperless.key`, `syncthing.key`) and any `.toml` file with `[groups.*]`
+   tables in one folder and copy it to the server.
 4. Run as root on the server, with your own network and a free user id:
    `sh install-collector.sh 192.0.2.0/24 5900`
    It prints the services it found and how to remove everything.
@@ -33,9 +34,13 @@ ssh_options = ["-i", "/etc/monitoad/display"]
 ```
 
 To name the backup timers to watch, add a line such as `backup_timers = ["nas-backup.timer"]`
-under `[server]` in `/etc/monitoad/collector.toml`. Unit groups, your own services made of systemd
-units, go in the same file as `[groups.name]` tables, as in [examples/config.toml](../examples/config.toml).
-An update keeps that line and those tables, and nothing else.
+under `[server]` in `/etc/monitoad/collector.toml`. Unit groups — your own services made of
+systemd units, as in [examples/config.toml](../examples/config.toml) — go in a `.toml` file next
+to the installer, for example `game-server.toml` holding a `[groups.game-server]` table. Every
+run imports those tables, and one replaces the same table kept in `/etc/monitoad/collector.toml`;
+a table no file defines is kept, so to remove a group, delete its table there too. Each file is
+checked with the collector before anything changes, and only its `[groups.*]` tables are
+imported. An update keeps the `backup_timers` line and the group tables, and nothing else.
 
 ## History
 
