@@ -15,9 +15,10 @@ mark cpuinfo; grep -E '^(model name|Model|cpu MHz)' /proc/cpuinfo
 mark stat; grep '^cpu' /proc/stat
 mark meminfo; cat /proc/meminfo
 mark sensors
+# Some drivers, such as applesmc on older kernels, keep their files in the device folder.
 for h in /sys/class/hwmon/hwmon*; do
   n=$(cat "$h/name" 2>/dev/null || cat "$h/device/name" 2>/dev/null)
-  for f in "$h"/temp*_input "$h"/fan*_input "$h"/device/fan*_input; do
+  for f in "$h"/temp*_input "$h"/device/temp*_input "$h"/fan*_input "$h"/device/fan*_input; do
     [ -r "$f" ] || continue
     b=${f%_input}
     echo "${b##*/}|$n|$(cat "${b}_label" 2>/dev/null)|$(cat "$f" 2>/dev/null)|$(cat "${b}_max" 2>/dev/null)|$(cat "${b}_crit" 2>/dev/null)"

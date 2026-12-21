@@ -527,6 +527,26 @@ class Usage(unittest.TestCase):
             self.assertEqual(problems(snap, T0), [], value)  # Te0T is information only, never the banner
         metrics.temperature(1024, 768, snap, [], T0)
 
+    def test_sensor_files_in_both_places(self):
+        """applesmc keeps its files in hwmonN on newer kernels and in the device folder on older ones."""
+        files = {"name": "applesmc", "temp98_label": "Te0T", "temp98_input": "70250", "temp74_label": "TM1a",
+                 "temp74_input": "53500", "temp1_label": "TA0P", "temp1_input": "31000",
+                 "fan1_label": "Main ", "fan1_input": "1899", "fan1_max": "1900"}  # fmt: skip
+        part = usage.SCRIPT.split("mark sensors\n")[1].split("mark diskstats")[0]
+        for new in (True, False):
+            with self.subTest(new=new), tempfile.TemporaryDirectory() as d:
+                device, chip = Path(d, "applesmc.768"), Path(d, "hwmon", "hwmon1")
+                device.mkdir()
+                chip.mkdir(parents=True)
+                (chip / "device").symlink_to(device)
+                for name, text in files.items():
+                    (chip if new else device).joinpath(name).write_text(text + "\n")
+                script = part.replace("/sys/class/hwmon", f"{d}/hwmon")
+                out = subprocess.run(["sh", "-s"], input=script, capture_output=True, text=True).stdout
+                u = usage.parse({"sensors": out}, [])
+                self.assertEqual(sorted(u.sensors), [["TM1a", 54, None], ["Te0T", 70, 105]])
+                self.assertEqual((u.fans, u.fan_max), ([["Main", 1899]], {"Main": 1900}))
+
     def test_nothing_readable(self):
         self.assertEqual(usage.parse({}, self.known), usage.Usage())
         self.assertEqual(usage.rates(usage.Usage(), usage.Usage()), usage.Rates())
