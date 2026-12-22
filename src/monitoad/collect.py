@@ -90,6 +90,22 @@ def _service(s: dict) -> Service:
     return Service(module, url, Reading(state, str(s["summary"]), rows, total), seconds, bool(s["has_key"]))
 
 
+def _dio(old: dict, host: probe.Host) -> tuple[float, float] | None:
+    """Read and write bytes/s of the system disk since the previous run, when both counted it."""
+    prev = old.get("dio")
+    now = host.time or time.time()
+    if not isinstance(prev, dict) or not host.usage or now <= prev.get("ts", 0):
+        return None
+    root = next((d for d in host.disks if d.mount == "/"), None)
+    dev = root.device.removeprefix("/dev/") if root else ""
+    before = (prev.get("disks") or {}).get(dev)
+    after = host.usage.disks.get(dev)
+    if not before or not after or after[0] < before[0] or after[1] < before[1]:
+        return None  # no earlier count, or the counters restarted
+    seconds = now - prev["ts"]
+    return (after[0] - before[0]) / seconds, (after[1] - before[1]) / seconds
+
+
 def collect(config_path: str) -> str:
     """Each call is a new process, so what Monitor learns is kept in a file."""
     cfg = load(config_path)
@@ -116,7 +132,7 @@ def collect(config_path: str) -> str:
     out = dumps(host, services)
     bucket = old.get("bucket")
     mon.store.bucket = bucket if isinstance(bucket, dict) else None
-    record(mon.store, host.time or time.time(), host, services)
+    record(mon.store, host.time or time.time(), host, services, _dio(old, host))
     state = {
         "scan_ts": scan_ts,
         "found": mon.found,
@@ -124,6 +140,7 @@ def collect(config_path: str) -> str:
         "cache": [[m, n, ts, asdict(r)] for (m, n), (ts, r) in mon.cache.items()],
         "restarts": mon.restarts,
         "backups": memory,
+        "dio": {"ts": host.time or time.time(), "disks": host.usage.disks if host.usage else {}},
     }
     tmp = path.with_suffix(f".{os.getpid()}")
     try:

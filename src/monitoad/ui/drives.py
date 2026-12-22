@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from .. import history as past
-from ..core import Snapshot
+from ..core import Sample, Snapshot
 from ..fmt import size
+from ..modules import DOWN, UP, WARN, Row
 from ..probe import Disk, Drive
-from .pages import AMBER, BLUE, CARD, LINE, MUTE, RED, TXT, Box, Canvas, Page, _soon, _when, footer, header, level
+from .metrics import _columns, _frame, _rows
+from .pages import AMBER, BLUE, CARD, GREEN, LINE, MUTE, RED, TXT, Box, Canvas, Page, _sensor, _soon, _when, draw_chart, footer, header, level, metric_tabs, sensor_heat
 
 Stored = dict[str, list]
 Speeds = dict[str, tuple[float, float]]
@@ -92,6 +96,47 @@ def disks(width: int, height: int, snap: Snapshot, start: dict[str, tuple[float,
         c.text(62, y + 20, "no disks found", 20, MUTE)
     more = len(mounted) - len(shown) + len(idle) - len(fit)
     footer(c, snap, f"and {more} more, tap a disk for its folders" if more else "tap a disk for its folders")
+    return page
+
+
+def system_disk(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float,
+                speeds: Speeds | None = None, page_id: str = "system-disk", metric: str = "") -> Page:
+    """The physical drive the server is hosted on: its I/O over time and its heat, not its filesystems."""
+    options = [("io", "I/O"), ("temp", "Temp")]
+    metric = metric or options[0][0]
+    c, page, samples, t0, t1 = _frame(width, height, snap, "System disk", samples, now, page_id, tabs_x=460)
+    if metric == "temp":
+        draw_chart(c, 146, 208, "DISK TEMP", "°C", [(s.ts, s.dtemp) for s in samples], 90, 65, 80, t0, t1, pad_top=38)
+    else:
+        read = [(s.ts, s.dio[0] if s.dio else None) for s in samples]
+        write = [(s.ts, s.dio[1] if s.dio else None) for s in samples]
+        draw_chart(c, 146, 208, "DISK I/O", "B/s", read, 1024, 1e15, 1e16, t0, t1,
+                   also=write, legend=("read", "write"), fmt=lambda v: f"{size(v)}/s", pad_top=38)
+    metric_tabs(c, page_id, options, 146)
+    h = snap.host
+    root = next((d for d in h.disks if d.mount == "/"), None)
+    if not root:
+        c.card(40, 374, c.w - 80, c.h - 60 - 374)
+        c.text(62, 404, "No system disk found.", 20, MUTE)
+        return page
+    v = _drive_of(snap, root)
+    dev = root.device.removeprefix("/dev/")
+    rw = (speeds or {}).get(dev)
+    name = "NVMe drive" if dev.startswith("nvme") else ""
+    temp, limit = _sensor(h, name) if name else (None, None)
+    heat = sensor_heat(name, temp, limit) if temp is not None else MUTE
+    state = {GREEN: UP, AMBER: WARN, RED: DOWN}.get(heat, "")
+    ttext = "no sensor" if temp is None else f"{temp} °C" + (f", limit {limit}" if limit else "")
+    left, right, y, w, ch = _columns(c, 374)
+    _rows(c, "PERFORMANCE NOW", [Row("Temperature", ttext, state),
+                                 Row("Reading now", f"{size(rw[0])}/s" if rw else "--"),
+                                 Row("Writing now", f"{size(rw[1])}/s" if rw else "--")], left, y, w, ch)
+    if temp is not None:  # the same heat bar the overview box shows
+        c.bar(left + 22, y + ch - 30, w - 44, temp / (limit or 100), heat)
+    _rows(c, "THE DRIVE", [Row("Model", (v.model or "unknown") if v else "unknown"),
+                           Row("Connected by", _BUS.get(v.bus, v.bus) if v and v.bus else "unknown"),
+                           Row("Capacity", size(v.size) if v else "unknown"),
+                           Row("Device", f"/dev/{v.name}" if v else f"/dev/{dev}")], right, y, w, ch)
     return page
 
 

@@ -8,17 +8,18 @@ from ..core import Sample, Snapshot
 from ..fmt import short, size
 from ..modules import DOWN, UP, WARN, Row
 from ..usage import Rates, warn_at
-from .pages import AMBER, BLUE, GREEN, LINE, MUTE, STATE_COLOR, TXT, Canvas, Page, chart_span, draw_chart, footer, gpu_level, header, level, range_tabs, sensor_heat
+from .pages import AMBER, BLUE, GREEN, LINE, MUTE, STATE_COLOR, TXT, Canvas, Page, chart_span, draw_chart, footer, gpu_level, header, level, metric_tabs, range_tabs, sensor_heat
 
 Item = tuple[str, str, float, tuple]  # name, value, share of the bar, colour
 
 
-def _frame(width: int, height: int, snap: Snapshot, title: str, samples: Iterable[Sample], now: float, page_id: str):
+def _frame(width: int, height: int, snap: Snapshot, title: str, samples: Iterable[Sample], now: float, page_id: str,
+           tabs_x: float = 350):
     c = Canvas(width, height)
     samples = list(samples)
     t0, t1, text = chart_span(snap, samples, now)
     header(c, snap, title, text, now)
-    c.targets += range_tabs(c, page_id)
+    c.targets += range_tabs(c, page_id, tabs_x)
     page = Page(c.image, c.targets)
     footer(c, snap)
     return c, page, samples, t0, t1
@@ -49,16 +50,23 @@ def _bars(c: Canvas, title: str, items: list[Item], x: float, y: float, w: float
         c.text(x + 22, top, empty, 18, MUTE, max_w=w - 44)
 
 
-def _columns(c: Canvas) -> tuple[float, float, float, float, float]:
+def _columns(c: Canvas, top: float = 336) -> tuple[float, float, float, float, float]:
     w = (c.w - 100) / 2
-    return 40, 60 + w, 336, w, c.h - 60 - 336
+    return 40, 60 + w, top, w, c.h - 60 - top
 
 
-def cpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], rates: Rates, now: float, page_id: str = "cpu") -> Page:
+def cpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], rates: Rates, now: float,
+        page_id: str = "cpu", metric: str = "") -> Page:
+    options = [("load", "Load"), ("temp", "Temp")]
+    metric = metric or options[0][0]
     c, page, samples, t0, t1 = _frame(width, height, snap, "CPU", samples, now, page_id)
-    draw_chart(c, 146, 170, "LOAD", "%", [(s.ts, s.cpu) for s in samples], 100, 70, 88, t0, t1)
+    if metric == "temp":
+        draw_chart(c, 146, 208, "CPU TEMP", "°C", [(s.ts, s.temp) for s in samples], 90, 65, 80, t0, t1, pad_top=38)
+    else:
+        draw_chart(c, 146, 208, "LOAD", "%", [(s.ts, s.cpu) for s in samples], 100, 70, 88, t0, t1, pad_top=38)
+    metric_tabs(c, page_id, options, 146)
     h, u = snap.host, snap.host.usage
-    left, right, y, w, ch = _columns(c)
+    left, right, y, w, ch = _columns(c, 374)
     rows = [Row("Busy now", "--" if rates.cpu is None else f"{rates.cpu:.1f}%")]
     if h.load:
         rows.append(Row("Load 1, 5, 15 min", "  ".join(short(v) for v in h.load)))
@@ -84,11 +92,18 @@ def cpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], rate
     return page
 
 
-def memory(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float, page_id: str = "memory") -> Page:
+def memory(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float,
+           page_id: str = "memory", metric: str = "") -> Page:
+    options = [("mem", "Used"), ("swap", "Swap")]
+    metric = metric or options[0][0]
     c, page, samples, t0, t1 = _frame(width, height, snap, "Memory", samples, now, page_id)
-    draw_chart(c, 146, 170, "MEMORY", "%", [(s.ts, s.mem) for s in samples], 100, 70, 88, t0, t1)
+    if metric == "swap":
+        draw_chart(c, 146, 208, "SWAP", "%", [(s.ts, s.swap) for s in samples], 100, 50, 80, t0, t1, pad_top=38)
+    else:
+        draw_chart(c, 146, 208, "MEMORY", "%", [(s.ts, s.mem) for s in samples], 100, 70, 88, t0, t1, pad_top=38)
+    metric_tabs(c, page_id, options, 146)
     h, u = snap.host, snap.host.usage
-    left, right, y, w, ch = _columns(c)
+    left, right, y, w, ch = _columns(c, 374)
     total, free = h.mem_total_kb, h.mem_available_kb
     used = total - free
     rows = [Row("Used by programs", size(used * 1024)), Row("Available", size(free * 1024)), Row("Installed", size(total * 1024))]
@@ -118,11 +133,18 @@ def memory(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], n
     return page
 
 
-def gpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float, page_id: str = "gpu") -> Page:
+def gpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float,
+        page_id: str = "gpu", metric: str = "") -> Page:
+    options = [("temp", "Temp"), ("vram", "VRAM")]
+    metric = metric or options[0][0]
     c, page, samples, t0, t1 = _frame(width, height, snap, "GPU", samples, now, page_id)
-    draw_chart(c, 146, 170, "GPU TEMP", "°C", [(s.ts, s.gpu) for s in samples], 100, 75, 90, t0, t1)
+    if metric == "vram":
+        draw_chart(c, 146, 208, "VRAM", "%", [(s.ts, s.vram) for s in samples], 100, 85, 95, t0, t1, pad_top=38)
+    else:
+        draw_chart(c, 146, 208, "GPU TEMP", "°C", [(s.ts, s.gpu) for s in samples], 100, 75, 90, t0, t1, pad_top=38)
+    metric_tabs(c, page_id, options, 146)
     h = snap.host
-    left, right, y, w, ch = _columns(c)
+    left, right, y, w, ch = _columns(c, 374)
     gpus = h.gpus or []
     rows = []
     for g in gpus:
@@ -146,11 +168,18 @@ def gpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now:
     return page
 
 
-def temperature(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float, page_id: str = "temperature") -> Page:
+def temperature(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now: float,
+                page_id: str = "temperature", metric: str = "") -> Page:
+    options = [("temp", "CPU"), ("gpu", "GPU")]
+    metric = metric or options[0][0]
     c, page, samples, t0, t1 = _frame(width, height, snap, "Heat", samples, now, page_id)
-    draw_chart(c, 146, 170, "CPU TEMP", "°C", [(s.ts, s.temp) for s in samples], 90, 65, 80, t0, t1)
+    if metric == "gpu":
+        draw_chart(c, 146, 208, "GPU TEMP", "°C", [(s.ts, s.gpu) for s in samples], 100, 75, 90, t0, t1, pad_top=38)
+    else:
+        draw_chart(c, 146, 208, "CPU TEMP", "°C", [(s.ts, s.temp) for s in samples], 90, 65, 80, t0, t1, pad_top=38)
+    metric_tabs(c, page_id, options, 146)
     h, u = snap.host, snap.host.usage
-    left, right, y, w, ch = _columns(c)
+    left, right, y, w, ch = _columns(c, 374)
     sensors, fans = (u.sensors, u.fans) if u else ([], [])
     cores = [s for s in sensors if s[0].startswith("Core ")]
     others = [s for s in sensors if s not in cores]

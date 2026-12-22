@@ -296,7 +296,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float, rates: Rates |
         page.targets.append((c.px((0, 0, c.w - 260, 136)), alarm))
     page.targets.append((c.px((0, 0, c.w, 136)), "system"))
     _metrics(c, snap, rates)
-    for i, target in enumerate(("cpu", "disks", "gpu" if gpu_shown(snap) else "system", "memory")):
+    for i, target in enumerate(("cpu", "system-disk", "gpu" if gpu_shown(snap) else "system", "memory")):
         x = 40 + i * (c.w - 60) / 4
         page.targets.append((c.px((x, 146, x + (c.w - 140) / 4, 336)), target))
 
@@ -376,42 +376,85 @@ def _watch_rows(s: Service, now: float) -> list[Row]:
     return rows
 
 
+def metric_tabs(c: Canvas, page_id: str, options: list[tuple[str, str]], y: float) -> None:
+    """Pills in the chart card's top row that switch which metric the graph shows.
+
+    Each option is (key, label); the page id carries the choice as "page:key", and the
+    range suffix ("-24h") is kept when switching. Targets land in c.targets.
+    """
+    base, _ = split_range(page_id)
+    page, _, current = base.partition(":")
+    suffix = page_id[len(base):]
+    x = c.w - 62
+    for key, label in reversed(options):
+        w = c.text_w(label, 16, True) + 28
+        x -= w
+        on = key == (current or options[0][0])
+        c.card(x, y + 8, w, 32, TXT if on else LINE, 16)
+        c.text(x + (w - c.text_w(label, 16, True)) / 2, y + 16, label, 16, BG if on else MUTE, bold=True)
+        c.targets.append((c.px((x - 4, y, x + w + 4, y + 48)), f"{page}:{key}{suffix}"))
+        x -= 8
+
+
 def draw_chart(c: Canvas, y: float, h: float, label: str, unit: str, points: list[tuple[float, float | None]],
-           top: float, warn: float, bad: float, t0: float, t1: float) -> None:  # fmt: skip
+           top: float, warn: float, bad: float, t0: float, t1: float,
+           also: list[tuple[float, float | None]] | None = None, legend: tuple[str, str] | None = None,
+           fmt=None, pad_top: float = 0) -> None:  # fmt: skip
+    """One line, or two when `also` is given; `fmt` formats values (the y labels and the headline).
+
+    `pad_top` lowers the plot inside the card, making room for the metric pills above it."""
     c.card(40, y, c.w - 80, h)
-    values = [v for _, v in points if v is not None]
+    series = [points] + ([also] if also else [])
+    values = [v for pts in series for _, v in pts if v is not None]
     c.text(62, y + 16, label, 20, MUTE)
     if not values:
         c.text(62, y + 46, "--", 36, bold=True)
         return
-    last = points[-1][1]
-    now = "--" if last is None else f"{last:.0f}{unit}"
+    if also:  # the headline is the two series together, read + write
+        totals = [(r or 0) + (w or 0) for (_, r), (_, w) in zip(points, also) if r is not None or w is not None]
+        last, peak = (totals[-1] if totals else None), (max(totals) if totals else max(values))
+    else:
+        last, peak = points[-1][1], max(values)
+    now = "--" if last is None else (fmt(last) if fmt else f"{last:.0f}{unit}")
     c.text(62, y + 44, now, c.fit(now, 36, 160, True), MUTE if last is None else level(last, warn, bad), bold=True)
-    c.text(62, y + h - 38, f"max {max(values):.0f}{unit}", 18, MUTE)
-    x0, x1, y0, y1 = 240, c.w - 62, y + 18, y + h - 18
+    peak_text = fmt(peak) if fmt else f"{peak:.0f}{unit}"
+    c.text(62, y + h - 38, f"max {peak_text}", 18, MUTE)
+    x0, x1, y0, y1 = 240, c.w - 62, y + 18 + pad_top, y + h - 18
+    if legend:  # which colour is which series, under the headline, clear of the plot
+        lx = 62.0
+        for word, color in ((legend[0], BLUE), (legend[1], GREEN)):
+            c.text(lx, y + 92, word, 14, color)
+            lx += c.text_w(word, 14) + 14
     top = max(top, max(values))
     for f in (0, 0.5, 1):
         gy = y1 - f * (y1 - y0)
         c.d.line(c.px((x0, gy, x1, gy)), fill=LINE, width=1)
     span = t1 - t0  # one clock format for the whole axis, so the labels agree with each other
-    fmt = ("%H:%M" if span <= 12 * 3600 else "%d %b %H:%M" if span <= 3 * 86400
-           else "%d %b" if span <= 300 * 86400 else "%d %b %Y")
-    for ts, x, right in ((t0, x0, False), (t1, x1, True)):  # x axis: end times under the plot
-        c.text(x, y1 + 3, time.strftime(fmt, time.localtime(ts)), 14, MUTE, right=right)
-    mid = time.strftime(fmt, time.localtime((t0 + t1) / 2))
+    clock = ("%H:%M" if span <= 12 * 3600 else "%d %b %H:%M" if span <= 3 * 86400
+             else "%d %b" if span <= 300 * 86400 else "%d %b %Y")
+    # x axis: end times under the plot; the first is indented, clear of the y axis's 0
+    for ts, x, right in ((t0, x0 + 34, False), (t1, x1, True)):
+        c.text(x, y1 + 3, time.strftime(clock, time.localtime(ts)), 14, MUTE, right=right)
+    mid = time.strftime(clock, time.localtime((t0 + t1) / 2))
     c.text((x0 + x1) / 2 - c.text_w(mid, 14) / 2, y1 + 3, mid, 14, MUTE)
-    line: list[tuple[float, float]] = []
-    for ts, v in [*points, (t1, None)]:
-        if v is not None:
-            px = x0 + (x1 - x0) * (ts - t0) / (t1 - t0)
-            line.append((px * c.s, (y1 - (y1 - y0) * max(0.0, v) / top) * c.s))
-            continue
-        if len(line) > 1:  # a missing value breaks the line instead of hiding the gap
-            c.d.line(line, fill=BLUE, width=max(2, round(3 * c.s)))
-        line = []
+
+    def line(pts: list[tuple[float, float | None]], color) -> None:
+        run: list[tuple[float, float]] = []
+        for ts, v in [*pts, (t1, None)]:
+            if v is not None:
+                px = x0 + (x1 - x0) * (ts - t0) / (t1 - t0)
+                run.append((px * c.s, (y1 - (y1 - y0) * max(0.0, v) / top) * c.s))
+                continue
+            if len(run) > 1:  # a missing value breaks the line instead of hiding the gap
+                c.d.line(run, fill=color, width=max(2, round(3 * c.s)))
+            run = []
+
+    line(points, BLUE)
+    if also:
+        line(also, GREEN)
     for f in (0, 0.5, 1):  # y axis: each gridline carries its value; drawn last, on a patch
-        gy = y1 - f * (y1 - y0)  # of card colour, so the line passes behind the text
-        s = f"{f * top:.0f}"
+        gy = y1 - f * (y1 - y0)  # of card colour, so the lines pass behind the text
+        s = fmt(f * top) if fmt else f"{f * top:.0f}"
         c.d.rectangle(c.px((x0, gy - 16, x0 + 10 + c.text_w(s, 14), gy - 1)), fill=CARD)
         c.text(x0 + 6, gy - 15, s, 14, MUTE)
 
@@ -427,11 +470,10 @@ def split_range(page_id: str) -> tuple[str, int]:
     return page_id, RANGES[0][2]
 
 
-def range_tabs(c: Canvas, page_id: str) -> list[tuple[Box, str]]:
+def range_tabs(c: Canvas, page_id: str, x: float = 350) -> list[tuple[Box, str]]:
     """Buttons in the header that switch how much time the charts show."""
     base, shown = split_range(page_id)
     targets: list[tuple[Box, str]] = []
-    x = 350
     for suffix, label, seconds in RANGES:
         on = seconds == shown
         c.card(x, 28, 106, 48, TXT if on else CARD, 24)

@@ -56,6 +56,10 @@ class Sample:
     mem: float | None = None  # percent
     temp: float | None = None  # degrees C
     gpu: float | None = None  # degrees C, the hottest graphics card
+    dio: tuple[float, float] | None = None  # read and write bytes/s of the system disk
+    dtemp: float | None = None  # degrees C, the system disk
+    vram: float | None = None  # percent of the hottest graphics card's memory used
+    swap: float | None = None  # percent of swap used
 
 
 @dataclass
@@ -97,7 +101,7 @@ class Monitor:
         self.history: deque[Sample] = deque(maxlen=_HISTORY_S // cfg.interval)
         self.disk_start: dict[str, tuple[float, int]] = {}  # mount: first time and used KB seen
         self.store = history.History(Path(cfg.state_file).expanduser().with_suffix(".history"))
-        self.long: dict = {"points": [], "gpu": [], "disks": {}, "counts": {}}
+        self.long: dict = {"points": [], "gpu": [], "dio": [], "extra": [], "disks": {}, "counts": {}}
         self.long_read = 0.0
         self.folders: dict | None = None
         self.rates = usage.Rates()
@@ -187,12 +191,13 @@ class Monitor:
             log.append((now, None if s.reading.state == DOWN else s.seconds))
         if host.usage and self.last.host.usage:
             self.rates = usage.rates(self.last.host.usage, host.usage)
+        dio = _system_dio(host, self.rates)
         for d in host.disks:
             self.disk_start.setdefault(d.mount, (now, d.used_kb))
-        self.history.append(_sample(now, host))
+        self.history.append(_sample(now, host, dio))
         self.last = Snapshot(now, host, services)
         if not self.cfg.collector:
-            record(self.store, now, host, services)
+            record(self.store, now, host, services, dio)
         if not self.long_read or time.monotonic() - self.long_read > history.BUCKET_S:
             self._read_long()
         return self.last
@@ -217,7 +222,10 @@ class Monitor:
         first = recent[0].ts if recent else float("inf")
         since = self.now() - seconds
         gpu = dict(map(tuple, self.long.get("gpu", [])))
-        old = [Sample(*p, gpu.get(p[0])) for p in self.long["points"] if p[0] < first]
+        dio = {p[0]: (p[1], p[2]) for p in self.long.get("dio", [])}
+        extra = {p[0]: tuple(p[1:]) for p in self.long.get("extra", [])}
+        old = [Sample(*p, gpu.get(p[0]), dio.get(p[0]), *extra.get(p[0], (None, None, None)))
+               for p in self.long["points"] if p[0] < first]
         out: list[Sample] = []
         for s in (s for s in old + recent if s.ts >= since):
             if out and s.ts - out[-1].ts > _GAP_S:
@@ -284,22 +292,40 @@ class Monitor:
         return time.time() + self.clock_offset
 
 
-def _sample(ts: float, h: probe.Host) -> Sample:
+def _sample(ts: float, h: probe.Host, dio: tuple[float, float] | None = None) -> Sample:
     temps = [g.temp_c for g in h.gpus or [] if g.temp_c is not None]
+    cards = [g for g in h.gpus or [] if g.temp_c is not None]
+    g = max(cards, key=lambda g: g.temp_c - (g.crit_c or 100)) if cards else None  # the one closest to its limit
+    sensors = h.usage.sensors if h.usage else []
+    root = next((d for d in h.disks if d.mount == "/"), None)
+    dev = root.device.removeprefix("/dev/") if root else ""
+    mem = h.usage.mem if h.usage else {}
+    swap_total, swap_free = mem.get("SwapTotal", 0), mem.get("SwapFree", 0)
     return Sample(
         ts,
         100 * h.load[0] / h.nproc if h.load else None,
         100 * (1 - h.mem_available_kb / h.mem_total_kb) if h.mem_total_kb else None,
         h.temp_c,
         max(temps) if temps else None,
+        dio,
+        next((v for n, v, _ in sensors if n == "NVMe drive"), None) if dev.startswith("nvme") else None,
+        100 * g.vram_used / g.vram_total if g and g.vram_used is not None and g.vram_total else None,
+        100 * (swap_total - swap_free) / swap_total if swap_total else None,
     )
 
 
-def record(store: history.History, now: float, h: probe.Host, services: list[Service]) -> None:
+def _system_dio(h: probe.Host, rates: usage.Rates) -> tuple[float, float] | None:
+    """Read and write bytes/s of the drive the server is hosted on, when known."""
+    root = next((d for d in h.disks if d.mount == "/"), None)
+    return rates.disks.get(root.device.removeprefix("/dev/")) if root else None
+
+
+def record(store: history.History, now: float, h: probe.Host, services: list[Service],
+           dio: tuple[float, float] | None = None) -> None:
     s = _sample(now, h)
     disks = {d.mount: [d.used_kb, d.size_kb] for d in h.disks}
     counts = {s.module.id: s.reading.total for s in services if s.reading.total is not None}
-    store.add(now, (s.cpu, s.mem, s.temp, s.gpu), disks, counts)
+    store.add(now, (s.cpu, s.mem, s.temp, s.gpu, *(dio or (None, None)), s.dtemp, s.vram, s.swap), disks, counts)
 
 
 def _read(m: Module, rs: dict[str, probe.Response], has_key: bool) -> Reading:

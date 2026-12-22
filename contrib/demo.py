@@ -87,7 +87,9 @@ pages.detail(1024, 768, snap, snap.services[0], NOW, answers, [[today - 30, 1841
 
 samples = [
     Sample(NOW - 60 * i, 12 + 9 * math.sin(i / 25) + (45 if 120 < i < 150 else 0), 31 + i / 60, 46 + 4 * math.sin(i / 25),
-           52 + 6 * math.sin(i / 25))
+           52 + 6 * math.sin(i / 25),
+           (410e3 + 300e3 * math.sin(i / 17), 2.3e6 + 900e3 * math.sin(i / 23 + 1)) if not 200 <= i < 212 else None,
+           dtemp=38 + 3 * math.sin(i / 25), vram=30 + 10 * math.sin(i / 30), swap=2.2 + 0.5 * math.sin(i / 50))
     for i in range(360, -1, -1)
 ]
 samples[200:212] = [Sample(s.ts) for s in samples[200:212]]
@@ -95,6 +97,7 @@ pages.history(1024, 768, snap, samples, NOW).image.save(f"{out}/history.png")
 start = {"/": (NOW - 18000, 92773437), "/srv/media": (NOW - 18000, 1423000000)}
 stored = {"/srv/media": [[today - 30 + i, 1425781250 - (30 - i) * 4200000, 1953125000] for i in range(30)]}
 drives.disks(1024, 768, snap, start, NOW, stored, RATES.disks).image.save(f"{out}/disks.png")
+drives.system_disk(1024, 768, snap, samples, NOW, RATES.disks).image.save(f"{out}/system-disk.png")
 G = 2**20
 tree = [["photos", 890 * G, [["2025", 310 * G, [["summer", 121 * G, []], ["wedding", 84 * G, []], ["hiking", 52 * G, []], ["phone", 47 * G, []]]], ["2024", 262 * G, []], ["2023", 170 * G, []], ["2022", 96 * G, []], ["albums", 41 * G, []]]],
         ["videos", 356 * G, [["family", 220 * G, []], ["trips", 136 * G, []]]], ["music", 74 * G, []], ["documents", 31 * G, []], ["books", 8 * G, []]]  # fmt: skip

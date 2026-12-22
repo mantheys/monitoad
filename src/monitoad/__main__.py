@@ -62,17 +62,21 @@ class App:
             return drives.drive(width, height, snap, self.page_id, self.mon.folders, self.mon.disk_start, self.mon.now(),
                                 self.mon.long["disks"], self.mon.rates.disks)  # fmt: skip
         base, seconds = pages.split_range(self.page_id)
+        page, _, metric = base.partition(":")
         now = self.mon.now()
-        if base == "history":
+        if page == "history":
             return pages.history(width, height, snap, self.mon.samples(seconds), now, self.page_id)
-        if base == "cpu":
-            return metrics.cpu(width, height, snap, self.mon.samples(seconds), self.mon.rates, now, self.page_id)
-        if base == "memory":
-            return metrics.memory(width, height, snap, self.mon.samples(seconds), now, self.page_id)
-        if base == "temperature":
-            return metrics.temperature(width, height, snap, self.mon.samples(seconds), now, self.page_id)
-        if base == "gpu":
-            return metrics.gpu(width, height, snap, self.mon.samples(seconds), now, self.page_id)
+        if page == "cpu":
+            return metrics.cpu(width, height, snap, self.mon.samples(seconds), self.mon.rates, now, self.page_id, metric)
+        if page == "memory":
+            return metrics.memory(width, height, snap, self.mon.samples(seconds), now, self.page_id, metric)
+        if page == "temperature":
+            return metrics.temperature(width, height, snap, self.mon.samples(seconds), now, self.page_id, metric)
+        if page == "gpu":
+            return metrics.gpu(width, height, snap, self.mon.samples(seconds), now, self.page_id, metric)
+        if page == "system-disk":
+            return drives.system_disk(width, height, snap, self.mon.samples(seconds), now,
+                                      self.mon.rates.disks, self.page_id, metric)
         if self.page_id == "system":
             return pages.system(width, height, snap, now, self.mon.rates.net)
         if self.page_id == "disks":

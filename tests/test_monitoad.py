@@ -425,6 +425,20 @@ class History(unittest.TestCase):
         self.assertEqual(data["gpu"], [[day + 300, 60.0]])
         self.assertEqual(self.store.read()["gpu"], [[day + 300, 60.0]])
 
+    def test_disk_io_is_kept_beside_the_points(self):
+        day = 20000 * 86400
+        self.store.add(day, (10.0, 50.0, None, None, 100.0, 200.0), {}, {})
+        self.store.add(day + 300, (10.0, 50.0, None, None, 300.0, 400.0), {}, {})
+        self.assertEqual(self.store.read()["dio"], [[day, 100.0, 200.0]])
+        self.store.add(day + 600, (10.0, 50.0, None), {}, {})  # an older collector records no disk io
+        self.assertEqual(self.store.read()["dio"], [[day, 100.0, 200.0], [day + 300, 300.0, 400.0]])
+
+    def test_extra_metrics_are_kept_beside_the_points(self):
+        day = 20000 * 86400
+        self.store.add(day, (10.0, 50.0, None, None, None, None, 41.0, 25.0, 2.0), {}, {})
+        self.store.add(day + 300, (10.0, 50.0, None), {}, {})  # an older collector records no extras
+        self.assertEqual(self.store.read()["extra"], [[day, 41.0, 25.0, 2.0]])
+
     def test_points_with_a_fifth_value_are_read(self):
         day = 20000 * 86400
         self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -901,7 +915,7 @@ class Screen(unittest.TestCase):
         page = pages.overview(1024, 768, snap, T0, rates)
         self.assertEqual(page.image.size, (1024, 768))
         self.assertEqual(page.hit(100, 200), "cpu")
-        self.assertEqual(page.hit(350, 200), "disks")
+        self.assertEqual(page.hit(350, 200), "system-disk")
         self.assertEqual(page.hit(600, 200), "gpu")
         self.assertEqual(page.hit(850, 200), "memory")
         # the attached USB disk stays in the lower list, the internal one does not repeat there
@@ -927,6 +941,50 @@ class Screen(unittest.TestCase):
         self.assertNotEqual(drive_box(host), drive_box(no_sensor))
         # no rates and no sensors: the boxes degrade to -- instead of crashing
         pages.overview(1024, 768, Snapshot(T0, probe.Host(), []), T0)
+
+    def test_metric_tabs_switch_the_graph(self):
+        """The pills on a chart switch its metric, keeping the chosen time range."""
+        host = probe.Host(name="x", load=(1, 1, 1), nproc=4, mem_total_kb=8 * 2**20, mem_available_kb=6 * 2**20)
+        snap = Snapshot(T0, host, [])
+        samples = [Sample(T0 - 60, 10, 20, 30, 40, (1.0, 2.0), 35, 25, 2), Sample(T0, 12, 22, 32, 42, (2.0, 3.0), 36, 26, 3)]
+        page = metrics.cpu(1024, 768, snap, samples, usage.Rates(), T0, "cpu")
+        self.assertIn("cpu:load", [t[1] for t in page.targets])
+        box = next(b for b, i in page.targets if i == "cpu:temp")
+        self.assertEqual(page.hit((box[0] + box[2]) / 2, (box[1] + box[3]) / 2), "cpu:temp")
+        page = metrics.cpu(1024, 768, snap, samples, usage.Rates(), T0, "cpu:temp-24h")
+        self.assertIn("cpu:load-24h", [t[1] for t in page.targets])  # the range survives the switch
+        for draw, options in ((metrics.memory, ("mem", "swap")), (metrics.gpu, ("temp", "vram")),
+                              (metrics.temperature, ("temp", "gpu"))):
+            for m in options:  # every page renders every one of its metrics
+                draw(1024, 768, snap, samples, T0, f"x:{m}", m)
+        for m in ("io", "temp"):
+            drives.system_disk(1024, 768, snap, samples, T0, None, f"system-disk:{m}", m)
+
+    def test_sample_carries_disk_temp_vram_and_swap(self):
+        from monitoad.core import _sample
+        host = probe.Host(name="x", load=(2, 2, 2), nproc=4, mem_total_kb=8 * 2**20, mem_available_kb=4 * 2**20,
+                          disks=[probe.Disk("/", 100, 50, 50, 50, "/dev/nvme0n1p2", "ext4")],
+                          gpus=[probe.Gpu("GPU 1", "amdgpu", 50, 120, 300, 20, 2 * 2**30, 8 * 2**30)])
+        host.usage = usage.Usage(sensors=[["NVMe drive", 41, 77]], mem={"SwapTotal": 100, "SwapFree": 75})
+        s = _sample(T0, host)
+        self.assertEqual((s.dtemp, s.vram, s.swap), (41, 25.0, 25.0))
+        s = _sample(T0, probe.Host())  # nothing to read: all None, no crash
+        self.assertEqual((s.dtemp, s.vram, s.swap), (None, None, None))
+
+    def test_system_disk_page(self):
+        """The system disk page shows the drive's performance, not its filesystems."""
+        host = probe.Host(name="x", disks=[probe.Disk("/", 100, 72, 72, 28, "/dev/nvme0n1p2", "ext4")],
+                          drives=[probe.Drive("nvme0n1", 10**12, "SSD", "nvme")])
+        host.usage = usage.Usage(sensors=[["NVMe drive", 34, 77]])
+        snap = Snapshot(T0, host, [])
+        samples = [Sample(T0 - 60, dio=(1024.0, 2048.0)), Sample(T0, dio=(2048.0, 4096.0))]
+        page = drives.system_disk(1024, 768, snap, samples, T0, {"nvme0n1p2": (1024, 2048)})
+        self.assertEqual(page.image.size, (1024, 768))
+        self.assertEqual(page.hit(600, 40), "system-disk-24h")  # the range tabs work
+        # a drive without a sensor or rates shows placeholders, and no disk at all degrades
+        host.usage = usage.Usage(sensors=[])
+        drives.system_disk(800, 480, snap, samples, T0)
+        drives.system_disk(1024, 768, Snapshot(T0, probe.Host(), []), [], T0)
 
     def test_text_stays_in_its_box(self):
         """Draw every page with very large numbers and long names, and measure each text."""
@@ -966,6 +1024,7 @@ class Screen(unittest.TestCase):
                     lambda: metrics.temperature(*size, snap, samples, T0),
                     lambda: metrics.gpu(*size, snap, samples, T0),
                     lambda: drives.disks(*size, snap, {}, T0),
+                    lambda: drives.system_disk(*size, snap, samples, T0, {"mapper/" + long: (10**9, 10**9)}),
                     lambda: drives.drive(*size, snap, "disk:" + mounts[1].mount, tree, {}, T0),
                     lambda: drives.drive(*size, snap, "drive:sdz", tree, {}, T0),
                 )):  # fmt: skip
@@ -977,6 +1036,7 @@ class Screen(unittest.TestCase):
                     lambda: metrics.cpu(1024, 768, s, [], usage.Rates(), T0), lambda: metrics.memory(1024, 768, s, [], T0),
                     lambda: metrics.temperature(1024, 768, s, [], T0), lambda: metrics.gpu(1024, 768, s, [], T0),
                     lambda: drives.disks(1024, 768, s, {}, T0),
+                    lambda: drives.system_disk(1024, 768, s, [], T0),
                     lambda: drives.drive(1024, 768, s, "disk:/", None, {}, T0), lambda: pages.message(1024, 768, long, long),
                 )):  # fmt: skip
                     found |= {f"empty page {n}: {b}" for b in self.measure(draw)}
