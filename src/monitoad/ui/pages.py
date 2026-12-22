@@ -21,7 +21,7 @@ from ..core import DISK_FULL, Sample, Service, Snapshot, problems
 from ..fmt import duration, short, size
 from ..modules import DOWN, UP, WARN, Row
 from ..probe import Disk, Drive, Host
-from ..usage import Rates, warn_at
+from ..usage import SMC_WARN, Rates, warn_at
 
 BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
 TXT, MUTE = (233, 237, 243), (140, 150, 165)
@@ -118,6 +118,12 @@ def gpu_level(temp: float, limit: int | None):
     """One rule for a graphics card: amber from 20 °C below its limit, red from 10 below."""
     limit = limit or 100
     return level(temp, limit - 20, limit - 10)
+
+
+def sensor_heat(name: str, value: float, limit: int | None) -> str:
+    """The Heat page's rule for one sensor: amber near its limit, red at it."""
+    cool = (limit or 100) - 20 if name not in SMC_WARN else SMC_WARN[name]
+    return GREEN if value < cool else AMBER if not limit or value < limit else RED
 
 
 def gpu_shown(snap: Snapshot) -> bool:
@@ -223,21 +229,27 @@ def _metrics(c: Canvas, snap: Snapshot, rates: Rates | None = None) -> None:
             busy / 100 if busy is not None else None, _worst(bcol, tcol),
             tcol if tcol in (AMBER, RED) else MUTE)
 
-    # DRIVE: the internal drive the server is hosted on; attached disks stay in the list below.
+    # DRIVE: the physical drive the server is hosted on -- its heat and its I/O, not the
+    # filesystems mounted on it; that logical view stays in the list below.
     root = next((d for d in h.disks if d.mount == "/"), None)
-    if root:
-        dev = root.device.removeprefix("/dev/")
-        r = rates.disks.get(dev)  # the partition's own counters, like the disks page shows
-        t, lim = _sensor(h, "NVMe drive") if dev.startswith("nvme") else (None, None)
-        tcol = level(t, warn_at("NVMe drive", lim), lim) if t is not None and lim else MUTE
-        n = sum(1 for d in h.drives or [] if d.bus != "usb")
-        sub = " · ".join(p for p in (f"{t}°C" if t is not None else "",
-                                     f"{size(r[0] + r[1])}/s" if r else "",
-                                     f"×{n}" if n > 1 else "") if p)
-        _metric(c, x[1], w, "DRIVE", f"{root.pct}", "%", sub, root.pct / 100,
-                _worst(level(root.pct), tcol), tcol if tcol in (AMBER, RED) else MUTE)
+    dev = root.device.removeprefix("/dev/") if root else ""
+    r = rates.disks.get(dev) if root else None  # the partition's own counters, as on the disks page
+    name = "NVMe drive" if dev.startswith("nvme") else ""
+    t, lim = _sensor(h, name) if name else (None, None)
+    n = sum(1 for d in h.drives or [] if d.bus != "usb")
+    io = f"↓ {size(r[0])}/s ↑ {size(r[1])}/s" if r else ""
+    many = f"×{n}" if n > 1 else ""
+    if t is not None:
+        _metric(c, x[1], w, "DRIVE", f"{t}", "°C", " · ".join(p for p in (io, many) if p),
+                t / (lim or 100), sensor_heat(name, t, lim))
+    elif r:
+        total = r[0] + r[1]
+        unit, div = ("MB/s", 1e6) if total >= 1e6 else ("KB/s", 1e3) if total >= 1e3 else ("B/s", 1)
+        _metric(c, x[1], w, "DRIVE", short(total / div, 1), unit,
+                " · ".join(p for p in (io, many) if p), None, BLUE)
     else:
-        _metric(c, x[1], w, "DRIVE", "--", "", "no system disk", None, MUTE)
+        _metric(c, x[1], w, "DRIVE", "--", "",
+                "no system disk" if not root else "no readings yet", None, MUTE)
 
     # GPU: temperature headline with VRAM and clock beside it; NETWORK where there is no GPU.
     gpus = [g for g in h.gpus or [] if g.temp_c is not None]
@@ -381,6 +393,13 @@ def draw_chart(c: Canvas, y: float, h: float, label: str, unit: str, points: lis
     for f in (0, 0.5, 1):
         gy = y1 - f * (y1 - y0)
         c.d.line(c.px((x0, gy, x1, gy)), fill=LINE, width=1)
+    span = t1 - t0  # one clock format for the whole axis, so the labels agree with each other
+    fmt = ("%H:%M" if span <= 12 * 3600 else "%d %b %H:%M" if span <= 3 * 86400
+           else "%d %b" if span <= 300 * 86400 else "%d %b %Y")
+    for ts, x, right in ((t0, x0, False), (t1, x1, True)):  # x axis: end times under the plot
+        c.text(x, y1 + 3, time.strftime(fmt, time.localtime(ts)), 14, MUTE, right=right)
+    mid = time.strftime(fmt, time.localtime((t0 + t1) / 2))
+    c.text((x0 + x1) / 2 - c.text_w(mid, 14) / 2, y1 + 3, mid, 14, MUTE)
     line: list[tuple[float, float]] = []
     for ts, v in [*points, (t1, None)]:
         if v is not None:
@@ -390,6 +409,11 @@ def draw_chart(c: Canvas, y: float, h: float, label: str, unit: str, points: lis
         if len(line) > 1:  # a missing value breaks the line instead of hiding the gap
             c.d.line(line, fill=BLUE, width=max(2, round(3 * c.s)))
         line = []
+    for f in (0, 0.5, 1):  # y axis: each gridline carries its value; drawn last, on a patch
+        gy = y1 - f * (y1 - y0)  # of card colour, so the line passes behind the text
+        s = f"{f * top:.0f}"
+        c.d.rectangle(c.px((x0, gy - 16, x0 + 10 + c.text_w(s, 14), gy - 1)), fill=CARD)
+        c.text(x0 + 6, gy - 15, s, 14, MUTE)
 
 
 RANGES = (("", "6 h", 6 * 3600), ("-24h", "24 h", 86400), ("-7d", "7 days", 7 * 86400))

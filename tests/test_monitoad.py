@@ -916,6 +916,15 @@ class Screen(unittest.TestCase):
         with_rate = drive_sub(usage.Rates(cpu=12.5, disks={"nvme0n1p2": (1024, 2048)}, net=(1000, 2000)))
         without = drive_sub(usage.Rates(cpu=12.5, net=(1000, 2000)))
         self.assertNotEqual(with_rate, without)
+        # the DRIVE box shows the drive's own readings, not the filesystem's fullness:
+        # how full / is changes nothing inside the box
+        def drive_box(h) -> bytes:
+            return pages.overview(1024, 768, Snapshot(T0, h, []), T0, rates).image.crop((281, 146, 502, 336)).tobytes()
+        fuller = replace(host, disks=[replace(host.disks[0], pct=95), host.disks[1]])
+        self.assertEqual(drive_box(host), drive_box(fuller))
+        # ...but the drive's temperature does show, next to its I/O
+        no_sensor = replace(host, usage=usage.Usage(sensors=[["Te0T", 79, 105]], mem=host.usage.mem))
+        self.assertNotEqual(drive_box(host), drive_box(no_sensor))
         # no rates and no sensors: the boxes degrade to -- instead of crashing
         pages.overview(1024, 768, Snapshot(T0, probe.Host(), []), T0)
 
