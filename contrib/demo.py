@@ -68,7 +68,7 @@ RATES = usage.Rates(
 host = probe.Host(
     name="homeserver", uptime_s=1234567, load=(0.42, 0.38, 0.35), nproc=8, os="Debian GNU/Linux 13 (trixie)", kernel="6.12.0-amd64", failed=[], usage=USE,
     mem_total_kb=16 * 2**20, mem_available_kb=11 * 2**20, temp_c=47,
-    gpus=[],  # most home servers have no graphics card that reports its heat; the overview then shows the system disk
+    gpus=[],  # most home servers have no graphics card that reports its heat; the overview then shows the network
     disks=[probe.Disk("/", 244140625, 92773437, 38, 138900000, "/dev/nvme0n1p2", "ext4"),
      probe.Disk("/srv/media", 1953125000, 1425781250, 73, 527300000, "/dev/sda1", "xfs")],
     drives=[probe.Drive("nvme0n1", 250059350016, "Example NVMe 250GB", "nvme", [["nvme0n1p2", 250000000000, "ext4", "", "/"]]),
@@ -80,7 +80,7 @@ snap = Snapshot(NOW, host, [
     Service(m, f"http://127.0.0.1:{m.default_ports[0]}", m.read(ANSWERS[m.id], True), 0.024, True, Watch(NOW - 86400)) for m in ALL
 ])  # fmt: skip
 out = sys.argv[1]
-pages.overview(1024, 768, snap, NOW).image.save(f"{out}/overview.png")
+pages.overview(1024, 768, snap, NOW, RATES).image.save(f"{out}/overview.png")
 today = int(NOW // DAY)
 answers = [(NOW - 20 * i, 0.022 + 0.008 * math.sin(i / 40) + (0.06 if i % 300 == 7 else 0)) for i in range(1000, -1, -1)]
 pages.detail(1024, 768, snap, snap.services[0], NOW, answers, [[today - 30, 18410]], 96.0).image.save(f"{out}/detail.png")
@@ -103,11 +103,12 @@ drives.drive(1024, 768, snap, "disk:/srv/media", {"time": NOW - 13 * H, "mounts"
 metrics.cpu(1024, 768, snap, samples, RATES, NOW).image.save(f"{out}/cpu.png")
 metrics.memory(1024, 768, snap, samples, NOW).image.save(f"{out}/memory.png")
 metrics.temperature(1024, 768, snap, samples, NOW).image.save(f"{out}/temperature.png")
-host.gpus = [probe.Gpu("GPU 1", "amdgpu", 52, 110, 1150, 31), probe.Gpu("GPU 2", "amdgpu", 47, 110, 800, 28)]
+host.gpus = [probe.Gpu("GPU 1", "amdgpu", 52, 110, 1150, 31, 3 * 2**30, 8 * 2**30),
+             probe.Gpu("GPU 2", "amdgpu", 47, 110, 800, 28, 1 * 2**30, 8 * 2**30)]
 metrics.gpu(1024, 768, snap, samples, NOW).image.save(f"{out}/gpu.png")
-pages.overview(1024, 768, snap, NOW).image.save(f"{out}/overview-gpu.png")
+pages.overview(1024, 768, snap, NOW, RATES).image.save(f"{out}/overview-gpu.png")
 host.gpus = []
 pages.system(1024, 768, snap, NOW, RATES.net).image.save(f"{out}/system.png")
 host.backups = [*JOBS, FAILED]
-pages.overview(1024, 768, snap, NOW).image.save(f"{out}/problem.png")
+pages.overview(1024, 768, snap, NOW, RATES).image.save(f"{out}/problem.png")
 pages.backups(1024, 768, snap, NOW).image.save(f"{out}/backups.png")

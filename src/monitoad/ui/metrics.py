@@ -135,6 +135,8 @@ def gpu(width: int, height: int, snap: Snapshot, samples: Iterable[Sample], now:
             rows.append(Row(f"{g.name} clock now", f"{g.mhz} MHz"))
         if g.fan_pct is not None:
             rows.append(Row(f"{g.name} fan", f"{g.fan_pct}%"))
+        if g.vram_used is not None and g.vram_total:
+            rows.append(Row(f"{g.name} VRAM", f"{size(g.vram_used)} of {size(g.vram_total)}"))
     if not rows:
         rows = [Row("No GPU found", "" if h.gpus is not None else "update monitoad-collect on the server")]
     _rows(c, "GRAPHICS CARDS", rows, left, y, w, ch)

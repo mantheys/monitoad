@@ -20,7 +20,8 @@ from ..backups import status
 from ..core import DISK_FULL, Sample, Service, Snapshot, problems
 from ..fmt import duration, short, size
 from ..modules import DOWN, UP, WARN, Row
-from ..usage import APPLE_SMC, warn_at
+from ..probe import Disk, Drive, Host
+from ..usage import Rates, warn_at
 
 BG, CARD, LINE = (14, 17, 22), (26, 31, 39), (45, 53, 66)
 TXT, MUTE = (233, 237, 243), (140, 150, 165)
@@ -120,8 +121,34 @@ def gpu_level(temp: float, limit: int | None):
 
 
 def gpu_shown(snap: Snapshot) -> bool:
-    """The overview shows a GPU tile in place of the system disk only when a card reports its heat."""
+    """The overview shows a GPU box only when a card reports its heat."""
     return any(g.temp_c is not None for g in snap.host.gpus or [])
+
+
+def _sensor(h: Host, name: str) -> tuple[int | None, int | None]:
+    """(value, limit) of the sensor called `name`, when the server reported it."""
+    for n, v, lim in (h.usage.sensors if h.usage else []):
+        if n == name:
+            return v, lim
+    return None, None
+
+
+def _drive_of(h: Host, d: Disk) -> Drive | None:
+    """The physical drive a mounted disk lives on, when lsblk told us."""
+    dev = d.device.removeprefix("/dev/")
+    return next((dr for dr in h.drives or [] if dev.startswith(dr.name)), None)
+
+
+def _internal(h: Host, d: Disk) -> bool:
+    """Is this mount on an internal drive, so the DRIVE box represents it?"""
+    dr = _drive_of(h, d)
+    return dr is not None and dr.bus != "usb"
+
+
+def _worst(*colors: str) -> str:
+    """The most alarming of the given colors; MUTE and friends never win."""
+    order = {GREEN: 0, AMBER: 1, RED: 2}
+    return max(colors, key=lambda c: order.get(c, -1))
 
 
 def header(c: Canvas, snap: Snapshot, title: str, sub: str, now: float, back: str | None = "overview") -> str | None:
@@ -171,52 +198,84 @@ def _metric(c: Canvas, x, w, label, value, unit, sub, frac, color, sub_color=MUT
         c.bar(x + pad, y + h - 42, w - 2 * pad, frac, color)
 
 
-def _metrics(c: Canvas, snap: Snapshot) -> None:
+def _metrics(c: Canvas, snap: Snapshot, rates: Rates | None = None) -> None:
+    """One box per physical component: CPU, drive, GPU (or network), memory.
+
+    Each box headlines its load and keeps its own temperature beside it; the bar and the
+    sub-line turn amber or red when that component has something to worry about.
+    """
     h, gap = snap.host, 20
+    rates = rates or Rates()
     w = (c.w - 80 - 3 * gap) / 4
     x = [40 + i * (w + gap) for i in range(4)]
-    if h.load:
-        f = h.load[0] / h.nproc
-        _metric(c, x[0], w, "CPU LOAD", short(h.load[0]), f"/ {h.nproc}",
-                f"5m {short(h.load[1])}  15m {short(h.load[2])}", f, level(f * 100))  # fmt: skip
+
+    # CPU: busy now; package temperature and the SMC's Te0T next to it.
+    busy, temp = rates.cpu, h.temp_c
+    te0t, te0t_lim = _sensor(h, "Te0T")
+    tcol = level(temp, 65, 80) if temp is not None else MUTE
+    tecol = level(te0t, warn_at("Te0T", te0t_lim), te0t_lim) if te0t is not None and te0t_lim else MUTE
+    bcol = level(busy) if busy is not None else MUTE
+    sub = " · ".join(p for p in (f"{temp}°C" if temp is not None else "",
+                                 f"Te0T {te0t}°" if te0t is not None else "") if p)
+    tcol = _worst(tcol, tecol)
+    _metric(c, x[0], w, "CPU", f"{busy:.0f}" if busy is not None else "--",
+            "%" if busy is not None else "", sub or "no sensor",
+            busy / 100 if busy is not None else None, _worst(bcol, tcol),
+            tcol if tcol in (AMBER, RED) else MUTE)
+
+    # DRIVE: the internal drive the server is hosted on; attached disks stay in the list below.
+    root = next((d for d in h.disks if d.mount == "/"), None)
+    if root:
+        dev = root.device.removeprefix("/dev/")
+        r = rates.disks.get(dev)  # the partition's own counters, like the disks page shows
+        t, lim = _sensor(h, "NVMe drive") if dev.startswith("nvme") else (None, None)
+        tcol = level(t, warn_at("NVMe drive", lim), lim) if t is not None and lim else MUTE
+        n = sum(1 for d in h.drives or [] if d.bus != "usb")
+        sub = " · ".join(p for p in (f"{t}°C" if t is not None else "",
+                                     f"{size(r[0] + r[1])}/s" if r else "",
+                                     f"×{n}" if n > 1 else "") if p)
+        _metric(c, x[1], w, "DRIVE", f"{root.pct}", "%", sub, root.pct / 100,
+                _worst(level(root.pct), tcol), tcol if tcol in (AMBER, RED) else MUTE)
     else:
-        _metric(c, x[0], w, "CPU LOAD", "--", "", "", None, MUTE)
+        _metric(c, x[1], w, "DRIVE", "--", "", "no system disk", None, MUTE)
+
+    # GPU: temperature headline with VRAM and clock beside it; NETWORK where there is no GPU.
+    gpus = [g for g in h.gpus or [] if g.temp_c is not None]
+    if gpus:
+        g = max(gpus, key=lambda g: g.temp_c - (g.crit_c or 100))  # the one closest to its limit
+        if g.vram_used is not None and g.vram_total:
+            pct = 100 * g.vram_used / g.vram_total
+            vram = f"VRAM {pct:.0f}%" if pct >= 10 else f"VRAM {pct:.1f}%"  # 5 MB of 6 GB is 0.1%, not 0%
+        else:
+            vram = ""
+        sub = " · ".join(p for p in (vram, f"{g.mhz} MHz" if g.mhz is not None else "") if p)
+        label = f"GPU ×{len(gpus)}" if len(gpus) > 1 else "GPU"
+        _metric(c, x[2], w, label, f"{g.temp_c}", "°C", sub, g.temp_c / (g.crit_c or 100),
+                gpu_level(g.temp_c, g.crit_c))
+    elif rates.net:
+        down, up = rates.net
+        total = down + up
+        unit, div = ("MB/s", 1e6) if total >= 1e6 else ("KB/s", 1e3) if total >= 1e3 else ("B/s", 1)
+        _metric(c, x[2], w, "NETWORK", short(total / div, 1), unit,
+                f"↓ {size(down)}/s ↑ {size(up)}/s", None, BLUE)
+    else:
+        _metric(c, x[2], w, "NETWORK", "--", "", "no rates yet", None, MUTE)
+
+    # MEMORY: used; the SMC's TM1a temperature and the swap rule beside it.
     total, free = h.mem_total_kb / 2**20, h.mem_available_kb / 2**20
     f = (total - free) / total if total else 0
-    _metric(c, x[1], w, "MEMORY", short(total - free, 1), f"/ {total:.0f} GB",
-            f"{free:.1f} GB free", f, level(f * 100))  # fmt: skip
-    if gpu_shown(snap):
-        gpus = [g for g in h.gpus or [] if g.temp_c is not None]
-        g = max(gpus, key=lambda g: g.temp_c - (g.crit_c or 100))  # the one closest to its limit
-        if len(gpus) > 1:
-            sub = "  ".join(f"{x.name} {x.temp_c}°C" for x in gpus)
-        else:
-            sub = "  ".join(p for p in (f"fan {g.fan_pct}%" if g.fan_pct is not None else "",
-                                        f"{g.mhz} MHz" if g.mhz is not None else "") if p)  # fmt: skip
-        _metric(c, x[2], w, "GPU TEMP", f"{g.temp_c}", "°C", sub, g.temp_c / (g.crit_c or 100), gpu_level(g.temp_c, g.crit_c))
-    elif root := next((d for d in h.disks if d.mount == "/"), None):
-        _metric(c, x[2], w, "DISK  /", f"{root.pct}", "%",
-                f"{size(root.used_kb * 1024)} / {size(root.size_kb * 1024)}", root.pct / 100, level(root.pct))  # fmt: skip
-    else:
-        _metric(c, x[2], w, "DISK  /", "--", "", "", None, MUTE)
-    # A sensor with a limit of its own that the CPU tile has room for, such as Te0T on a Mac Pro.
-    extra = next((s for s in (h.usage.sensors if h.usage else []) if s[2] and s[0] in APPLE_SMC), None)
-    sub, sub_color = "", MUTE
-    if extra:
-        name, value, limit = extra
-        warn = warn_at(name, limit)
-        sub, sub_color = f"{name} {value}°C", MUTE if value < warn else level(value, warn, limit)
-        fans = h.usage.fans if h.usage else []
-        if fans:  # the Heat page has its highest speed too; the tile has no room
-            sub += f"  fan {fans[0][1]}"
-    if h.temp_c is None:
-        _metric(c, x[3], w, "CPU TEMP", "--", "", sub or "no sensor", None, MUTE, sub_color)
-    else:
-        temp = h.temp_c
-        _metric(c, x[3], w, "CPU TEMP", f"{temp}", "°C", sub, temp / 90, level(temp, 65, 80), sub_color)
+    t, _ = _sensor(h, "TM1a")
+    mem = h.usage.mem if h.usage else {}
+    swap, swapfree = mem.get("SwapTotal", 0), mem.get("SwapFree", 0)
+    swapping = bool(swap) and swap - swapfree > swap / 2
+    sub = " · ".join(([f"{t}°C"] if t is not None else []) + [f"{free:.1f} GB free"]
+                     + ([f"swap {100 * (swap - swapfree) / swap:.0f}%"] if swapping else []))
+    hot = _worst(level(f * 100), AMBER if swapping else GREEN)
+    _metric(c, x[3], w, "MEMORY", short(total - free, 1), f"/ {total:.0f} GB", sub, f, hot,
+            AMBER if swapping else MUTE)
 
 
-def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
+def overview(width: int, height: int, snap: Snapshot, now: float, rates: Rates | None = None) -> Page:
     c = Canvas(width, height)
     page = Page(c.image, c.targets)
     up = snap.host.uptime_s
@@ -224,8 +283,8 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     if alarm and alarm != "overview":
         page.targets.append((c.px((0, 0, c.w - 260, 136)), alarm))
     page.targets.append((c.px((0, 0, c.w, 136)), "system"))
-    _metrics(c, snap)
-    for i, target in enumerate(("cpu", "memory", "gpu" if gpu_shown(snap) else "disks", "temperature")):
+    _metrics(c, snap, rates)
+    for i, target in enumerate(("cpu", "disks", "gpu" if gpu_shown(snap) else "system", "memory")):
         x = 40 + i * (c.w - 60) / 4
         page.targets.append((c.px((x, 146, x + (c.w - 140) / 4, 336)), target))
 
@@ -263,7 +322,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
         c.text(x + cw - 24, by + 16, f"{good} of {len(jobs)} OK", 22, col, bold=True, right=True)
         page.targets.append((c.px((x, by - 6, x + cw, top + ch)), "backups"))
     page.targets.append((c.px((x, top, x + cw, top + ch)), "disks"))
-    others = [d for d in snap.host.disks if gpu_shown(snap) or d.mount != "/"]  # else the tile above shows /
+    others = [d for d in snap.host.disks if d.mount != "/" and not _internal(snap.host, d)]
     y = top + 62
     room = max(1, int((ch - 62 - (70 if jobs else 0)) // 92))
     for d in others[:room]:
@@ -275,7 +334,7 @@ def overview(width: int, height: int, snap: Snapshot, now: float) -> Page:
     if len(others) > room:
         c.text(x + 24, y - 12, f"and {len(others) - room} more", 18, MUTE)
     if not others:
-        c.text(x + 24, y, "no disks found" if gpu_shown(snap) else "only the system disk", 20, MUTE)
+        c.text(x + 24, y, "no other disks", 20, MUTE)
     footer(c, snap, "tap a box for details")
     return page
 
@@ -424,6 +483,8 @@ def system(width: int, height: int, snap: Snapshot, now: float, net: tuple[float
     header(c, snap, "System", h.name, now)
     c.card(350, 28, 150, 48, CARD, 24)
     c.text(425 - c.text_w("History", 20, True) / 2, 40, "History", 20, bold=True)
+    c.card(510, 28, 150, 48, CARD, 24)
+    c.text(585 - c.text_w("Sensors", 20, True) / 2, 40, "Sensors", 20, bold=True)
     c.card(40, 146, c.w - 80, c.h - 206)
     rows = [Row("Operating system", h.os or "unknown"), Row("Kernel", h.kernel or "unknown")]
     if h.uptime_s is not None:
@@ -447,6 +508,7 @@ def system(width: int, height: int, snap: Snapshot, now: float, net: tuple[float
     more = len(failed) - room
     footer(c, snap, f"and {more} more" if more > 0 else "")
     c.targets.append((c.px((345, 0, 505, 80)), "history"))
+    c.targets.append((c.px((505, 0, 665, 80)), "temperature"))
     return Page(c.image, c.targets)
 
 

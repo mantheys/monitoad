@@ -85,7 +85,7 @@ class App:
                     width, height, snap, s, now, list(self.mon.answers.get(s.module.id, ())),
                     self.mon.long["counts"].get(s.module.id), self.mon.rates.groups.get(s.module.name),
                 )  # fmt: skip
-        return pages.overview(width, height, snap, self.mon.now())
+        return pages.overview(width, height, snap, self.mon.now(), self.mon.rates)
 
     def stop(self, *_) -> None:
         if self.updater:

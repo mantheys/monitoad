@@ -40,7 +40,8 @@ for h in /sys/class/drm/card[0-9]*/device/hwmon/hwmon*; do
   case "$n" in
     radeon|amdgpu|nvidia|nouveau|i915|xe)
       card=${h#/sys/class/drm/}; card=${card%%/*}
-      echo "$card|$n|$(cat "$h/temp1_input" 2>/dev/null)|$(cat "$h/temp1_crit" 2>/dev/null)|$(cat "$h/freq1_input" 2>/dev/null)|$(cat "$h/pwm1" 2>/dev/null)|$(cat "$h/pwm1_max" 2>/dev/null)";;
+      dev=${h%/hwmon/*}
+      echo "$card|$n|$(cat "$h/temp1_input" 2>/dev/null)|$(cat "$h/temp1_crit" 2>/dev/null)|$(cat "$h/freq1_input" 2>/dev/null)|$(cat "$h/pwm1" 2>/dev/null)|$(cat "$h/pwm1_max" 2>/dev/null)|$(cat "$dev/mem_info_vram_used" 2>/dev/null)|$(cat "$dev/mem_info_vram_total" 2>/dev/null)";;
   esac
 done
 """
@@ -147,6 +148,8 @@ class Gpu:
     crit_c: int | None = None  # the temperature it shuts down at
     mhz: int | None = None  # clock now
     fan_pct: int | None = None  # fan duty cycle
+    vram_used: int | None = None  # bytes; amdgpu exposes these, radeon does not
+    vram_total: int | None = None
 
 
 @dataclass
@@ -300,9 +303,9 @@ def parse_gpu(text: str) -> list[Gpu]:
     out: dict[str, Gpu] = {}
     for line in text.splitlines():
         parts = [p.strip() for p in line.split("|")]
-        if len(parts) != 7 or parts[0] in out:
+        if len(parts) not in (7, 9) or parts[0] in out:  # 9 fields once VRAM is read too
             continue
-        card, chip, temp, crit, freq, pwm, pwm_max = parts
+        card, chip, temp, crit, freq, pwm, pwm_max = parts[:7]
         g = Gpu(f"GPU {len(out) + 1}", chip)
         if re.fullmatch(r"-?\d+", temp):
             g.temp_c = round(int(temp) / 1000)
@@ -312,6 +315,11 @@ def parse_gpu(text: str) -> list[Gpu]:
             g.mhz = round(int(freq) / 1_000_000)
         if pwm.isdigit() and pwm_max.isdigit() and int(pwm_max) > 0:
             g.fan_pct = round(100 * int(pwm) / int(pwm_max))
+        if len(parts) == 9:
+            if parts[7].isdigit():
+                g.vram_used = int(parts[7])
+            if parts[8].isdigit():
+                g.vram_total = int(parts[8])
         out[card] = g
     return list(out.values())
 

@@ -228,10 +228,15 @@ class Parsing(unittest.TestCase):
         self.assertEqual(probe.parse_df(text), [probe.Disk("/mnt/my disk", 100, 50, 50, 50, "/dev/sda1")])
 
     def test_gpu(self):
-        text = "card0|radeon|67000|95000|300000000|81|255\ncard1|amdgpu|66000||1200000000||\ncard0|radeon|1|2|3|4|5\njunk\n"
+        text = ("card0|radeon|67000|95000|300000000|81|255||\n"
+                "card1|amdgpu|66000||1200000000|||5509120|6442450944\n"
+                "card0|radeon|1|2|3|4|5\njunk\n")  # fmt: skip
         gpus = probe.parse_gpu(text)
-        self.assertEqual([(g.name, g.chip, g.temp_c, g.crit_c, g.mhz, g.fan_pct) for g in gpus],
-                         [("GPU 1", "radeon", 67, 95, 300, 32), ("GPU 2", "amdgpu", 66, None, 1200, None)])
+        self.assertEqual([(g.name, g.chip, g.temp_c, g.crit_c, g.mhz, g.fan_pct, g.vram_used, g.vram_total) for g in gpus],
+                         [("GPU 1", "radeon", 67, 95, 300, 32, None, None),
+                          ("GPU 2", "amdgpu", 66, None, 1200, None, 5509120, 6442450944)])
+        old = probe.parse_gpu("card0|radeon|67000|95000|300000000|81|255\n")  # before VRAM was read
+        self.assertEqual((old[0].vram_used, old[0].vram_total), (None, None))
         self.assertEqual(probe.parse_gpu(""), [])
         host, _ = collect.loads(collect.dumps(probe.Host(gpus=gpus), []))
         self.assertEqual(host.gpus, gpus)
@@ -521,7 +526,7 @@ class Usage(unittest.TestCase):
         for value, color in ((95, pages.MUTE), (99, pages.MUTE), (100, pages.AMBER), (105, pages.RED)):
             host.usage.sensors[-2][1] = value
             page = pages.overview(1024, 768, snap, T0)
-            colors = [c for _, c in page.image.crop((785, 255, 960, 285)).getcolors(10000)]
+            colors = [c for _, c in page.image.crop((55, 255, 260, 285)).getcolors(10000)]  # the CPU box sub-line
             self.assertIn(color, colors, value)
             self.assertTrue(color == pages.AMBER or pages.AMBER not in colors, value)
             self.assertEqual(problems(snap, T0), [], value)  # Te0T is information only, never the banner
@@ -873,12 +878,46 @@ class Screen(unittest.TestCase):
         self.assertEqual(page.hit((x0 + x1) / 2, (y0 + y1) / 2), "paperless")
         self.assertEqual(target, "paperless")
         self.assertEqual(page.hit(100, 120), "cpu")
-        self.assertEqual(page.hit(450, 120), "disks")  # no graphics card: the system disk
+        self.assertEqual(page.hit(450, 120), "system")  # no graphics card: the network box
         snap.host.gpus = [probe.Gpu("GPU 1", "radeon", 60, 100)]
         page = pages.overview(800, 480, snap, 1)
         self.assertEqual(page.hit(450, 120), "gpu")
-        self.assertEqual(page.hit(700, 120), "temperature")
+        self.assertEqual(page.hit(700, 120), "memory")
         self.assertEqual(page.hit(600, 350), "disks")
+
+    def test_component_boxes(self):
+        """Each box shows one physical component with its own load and temperature."""
+        from dataclasses import replace
+
+        host = probe.Host(name="x", load=(1, 1, 1), nproc=4, mem_total_kb=8 * 2**20, mem_available_kb=6 * 2**20,
+                          temp_c=61, disks=[probe.Disk("/", 100, 72, 72, 28, "/dev/nvme0n1p2", "ext4"),
+                                            probe.Disk("/mnt/usb", 100, 10, 10, 90, "/dev/sda1", "ext4")],
+                          drives=[probe.Drive("nvme0n1", 10**12, "SSD", "nvme"), probe.Drive("sda", 10**12, "SSD", "usb")],
+                          gpus=[probe.Gpu("GPU 1", "amdgpu", 48, 120, 300, 20, 2 * 2**30, 8 * 2**30)])  # fmt: skip
+        host.usage = usage.Usage(sensors=[["NVMe drive", 34, 77], ["Te0T", 79, 105], ["TM1a", 56, None]],
+                                 mem={"SwapTotal": 100, "SwapFree": 40})
+        rates = usage.Rates(cpu=12.5, disks={"nvme0n1p2": (1024, 2048)}, net=(1000, 2000))
+        snap = Snapshot(T0, host, [])
+        page = pages.overview(1024, 768, snap, T0, rates)
+        self.assertEqual(page.image.size, (1024, 768))
+        self.assertEqual(page.hit(100, 200), "cpu")
+        self.assertEqual(page.hit(350, 200), "disks")
+        self.assertEqual(page.hit(600, 200), "gpu")
+        self.assertEqual(page.hit(850, 200), "memory")
+        # the attached USB disk stays in the lower list, the internal one does not repeat there
+        mounts = [t for t in page.targets if t[1] == "disks"]
+        self.assertTrue(mounts)
+        # no GPU: the third box is the network, tapping the system page
+        page = pages.overview(1024, 768, Snapshot(T0, replace(host, gpus=[]), []), T0, rates)
+        self.assertEqual(page.hit(600, 200), "system")
+        # the DRIVE box shows the I/O rate of the system partition, like the disks page does
+        def drive_sub(r: usage.Rates) -> bytes:
+            return pages.overview(1024, 768, snap, T0, r).image.crop((303, 258, 480, 292)).tobytes()
+        with_rate = drive_sub(usage.Rates(cpu=12.5, disks={"nvme0n1p2": (1024, 2048)}, net=(1000, 2000)))
+        without = drive_sub(usage.Rates(cpu=12.5, net=(1000, 2000)))
+        self.assertNotEqual(with_rate, without)
+        # no rates and no sensors: the boxes degrade to -- instead of crashing
+        pages.overview(1024, 768, Snapshot(T0, probe.Host(), []), T0)
 
     def test_text_stays_in_its_box(self):
         """Draw every page with very large numbers and long names, and measure each text."""
